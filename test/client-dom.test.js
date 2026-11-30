@@ -915,6 +915,7 @@ test('Client DOM: leading fence wrapped in a seat element BEFORE answer prose NE
   const chips = doc.querySelectorAll('.dsh-oswyn-fold-chip');
   assert.equal(chips.length, 1, 'only ONE reply chip should exist in the turn (at the end of the answer)');
   assert.equal(leadSeat.querySelectorAll('.dsh-oswyn-fold-chip').length, 0, 'NO chip before the answer prose');
+  assert.equal(leadWrap.style.display, 'none', 'leading bullet memo before answer prose must be hidden silently');
   assert.equal(tailSeat.querySelectorAll('.dsh-oswyn-fold-chip').length, 1, 'chip sits at the trailing reply-summary');
 });
 
