@@ -223,4 +223,5 @@ test('routes: remaps legacy distill.turns keys to true DSH turn via compaction s
   assert.equal(payload.ok, true);
   assert.ok(payload.session.distill.turns['9'], 'legacy key 2 remapped to true DSH turn 9');
   assert.equal(payload.session.distill.turns['2'], undefined, 'old misindexed key 2 removed');
+  assert.equal(payload.session.distill.lastTurn, 9, 'lastTurn reflects the remapped latest distilled turn (not stale 2)');
 });
