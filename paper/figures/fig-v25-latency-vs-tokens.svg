@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 420" width="860" height="420" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif">
+  <rect width="860" height="420" fill="#ffffff" rx="10"/>
+  <text x="24" y="30" font-size="15.5" font-weight="700" fill="#0f172a">图 2 · 293 真实会话重放：不同工具耗时分布下的任务提速与成本增幅对比（60 tok/s，非思考）</text>
+  <g transform="translate(560, 18)" font-size="11" fill="#334155">
+    <rect x="0" y="0" width="12" height="12" rx="2" fill="#2563eb"/><text x="16" y="10">Turbo-Strict (等待落盘)</text>
+    <rect x="150" y="0" width="12" height="12" rx="2" fill="#f97316"/><text x="166" y="10">Turbo-Optimistic (非阻塞)</text>
+  </g>
+
+  <!-- Panel A: Task Time Reduction -->
+  <text x="24" y="54" font-size="12" font-weight="700" fill="#1e293b">A. 全任务墙钟时长降幅（越高越快）</text>
+  <line x1="60" y1="195" x2="830" y2="195" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="60" y1="143" x2="830" y2="143" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="91" x2="830" y2="91" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="52" y="199" text-anchor="end" font-size="10" fill="#64748b">0%</text>
+  <text x="52" y="147" text-anchor="end" font-size="10" fill="#64748b">10%</text>
+  <text x="52" y="95" text-anchor="end" font-size="10" fill="#64748b">20%</text>
+  
+    <g transform="translate(72, 0)">
+      <rect x="14" y="174.6482142857143" width="44" height="20.351785714285718" rx="4" fill="#2563eb"/>
+      <text x="36" y="168.6482142857143" text-anchor="middle" font-size="11" font-weight="700" fill="#1e40af">−3.9%</text>
+      <rect x="68" y="75.78928571428571" width="44" height="119.21071428571429" rx="4" fill="#f97316"/>
+      <text x="90" y="69.78928571428571" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">−23.0%</text>
+      <text x="63" y="214" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">快速本地 (150ms)</text>
+    </g>
+    <g transform="translate(260, 0)">
+      <rect x="14" y="108.98392857142858" width="44" height="86.01607142857142" rx="4" fill="#2563eb"/>
+      <text x="36" y="102.98392857142858" text-anchor="middle" font-size="11" font-weight="700" fill="#1e40af">−16.6%</text>
+      <rect x="68" y="92.30892857142858" width="44" height="102.69107142857142" rx="4" fill="#f97316"/>
+      <text x="90" y="86.30892857142858" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">−19.8%</text>
+      <text x="63" y="214" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">常规 SWE (800ms)</text>
+    </g>
+    <g transform="translate(448, 0)">
+      <rect x="14" y="93.8625" width="44" height="101.1375" rx="4" fill="#2563eb"/>
+      <text x="36" y="87.8625" text-anchor="middle" font-size="11" font-weight="700" fill="#1e40af">−19.5%</text>
+      <rect x="68" y="93.8625" width="44" height="101.1375" rx="4" fill="#f97316"/>
+      <text x="90" y="87.8625" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">−19.5%</text>
+      <text x="63" y="214" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">重型构建 (2500ms)</text>
+    </g>
+    <g transform="translate(636, 0)">
+      <rect x="14" y="127.10892857142858" width="44" height="67.89107142857142" rx="4" fill="#2563eb"/>
+      <text x="36" y="121.10892857142858" text-anchor="middle" font-size="11" font-weight="700" fill="#1e40af">−13.1%</text>
+      <rect x="68" y="86.92321428571428" width="44" height="108.07678571428572" rx="4" fill="#f97316"/>
+      <text x="90" y="80.92321428571428" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">−20.9%</text>
+      <text x="63" y="214" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">生产混合分布</text>
+    </g>
+
+  <!-- Panel B: USD Cost Increase -->
+  <text x="24" y="244" font-size="12" font-weight="700" fill="#1e293b">B. 全任务费用增幅（越低越省，反映未缓存 Token 与缓存失效代价）</text>
+  <line x1="60" y1="370" x2="830" y2="370" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="60" y1="318" x2="830" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="266" x2="830" y2="266" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="52" y="374" text-anchor="end" font-size="10" fill="#64748b">0%</text>
+  <text x="52" y="322" text-anchor="end" font-size="10" fill="#64748b">+100%</text>
+  <text x="52" y="270" text-anchor="end" font-size="10" fill="#64748b">+200%</text>
+  
+    <g transform="translate(72, 0)">
+      <rect x="14" y="362.07478260869567" width="44" height="7.925217391304348" rx="4" fill="#2563eb" fill-opacity="0.82"/>
+      <text x="36" y="356.07478260869567" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">+15.2%</text>
+      <rect x="68" y="260.1165217391304" width="44" height="109.88347826086958" rx="4" fill="#dc2626" fill-opacity="0.85"/>
+      <text x="90" y="254.1165217391304" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b91c1c">+210.6%</text>
+      <text x="63" y="388" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">快速本地 (150ms)</text>
+    </g>
+    <g transform="translate(260, 0)">
+      <rect x="14" y="362.07478260869567" width="44" height="7.925217391304348" rx="4" fill="#2563eb" fill-opacity="0.82"/>
+      <text x="36" y="356.07478260869567" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">+15.2%</text>
+      <rect x="68" y="260.1165217391304" width="44" height="109.88347826086958" rx="4" fill="#dc2626" fill-opacity="0.85"/>
+      <text x="90" y="254.1165217391304" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b91c1c">+210.6%</text>
+      <text x="63" y="388" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">常规 SWE (800ms)</text>
+    </g>
+    <g transform="translate(448, 0)">
+      <rect x="14" y="362.07478260869567" width="44" height="7.925217391304348" rx="4" fill="#2563eb" fill-opacity="0.82"/>
+      <text x="36" y="356.07478260869567" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">+15.2%</text>
+      <rect x="68" y="362.07478260869567" width="44" height="7.925217391304348" rx="4" fill="#dc2626" fill-opacity="0.85"/>
+      <text x="90" y="356.07478260869567" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b91c1c">+15.2%</text>
+      <text x="63" y="388" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">重型构建 (2500ms)</text>
+    </g>
+    <g transform="translate(636, 0)">
+      <rect x="14" y="362.1582608695652" width="44" height="7.8417391304347825" rx="4" fill="#2563eb" fill-opacity="0.82"/>
+      <text x="36" y="356.1582608695652" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">+15.0%</text>
+      <rect x="68" y="280.7878260869565" width="44" height="89.21217391304349" rx="4" fill="#dc2626" fill-opacity="0.85"/>
+      <text x="90" y="274.7878260869565" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b91c1c">+171.0%</text>
+      <text x="63" y="388" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">生产混合分布</text>
+    </g>
+</svg>
