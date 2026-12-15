@@ -1,0 +1,85 @@
+{
+  "schema": "oswyn-v25-retention-sweep/1",
+  "source": "paper/data/v25/exp3-derived-primary-il.json",
+  "constants": {
+    "decode": 212,
+    "summaryTok": 53,
+    "callTok": 19,
+    "overheadTokens": 26
+  },
+  "at": "2026-12-08T01:42:07.277Z",
+  "rows": [
+    {
+      "retention": 1,
+      "hybridProdMixed": {
+        "timeDeltaPct": -7.27,
+        "usdDeltaPct": 0.02,
+        "cacheHitRatePct": 87.72
+      },
+      "pureThink100": {
+        "timeDeltaPct": -4.19,
+        "usdDeltaPct": -1.17
+      }
+    },
+    {
+      "retention": 0.975,
+      "hybridProdMixed": {
+        "timeDeltaPct": -6.41,
+        "usdDeltaPct": 15.1,
+        "cacheHitRatePct": 85.53
+      },
+      "pureThink100": {
+        "timeDeltaPct": -3.7,
+        "usdDeltaPct": 12.85
+      }
+    },
+    {
+      "retention": 0.95,
+      "hybridProdMixed": {
+        "timeDeltaPct": -5.55,
+        "usdDeltaPct": 30.18,
+        "cacheHitRatePct": 83.34
+      },
+      "pureThink100": {
+        "timeDeltaPct": -3.2,
+        "usdDeltaPct": 26.9
+      }
+    },
+    {
+      "retention": 0.9,
+      "hybridProdMixed": {
+        "timeDeltaPct": -3.84,
+        "usdDeltaPct": 60.34,
+        "cacheHitRatePct": 78.95
+      },
+      "pureThink100": {
+        "timeDeltaPct": -2.2,
+        "usdDeltaPct": 54.98
+      }
+    },
+    {
+      "retention": 0.858,
+      "hybridProdMixed": {
+        "timeDeltaPct": -2.4,
+        "usdDeltaPct": 85.68,
+        "cacheHitRatePct": 75.27
+      },
+      "pureThink100": {
+        "timeDeltaPct": -1.37,
+        "usdDeltaPct": 78.57
+      }
+    },
+    {
+      "retention": 0.8,
+      "hybridProdMixed": {
+        "timeDeltaPct": -0.4,
+        "usdDeltaPct": 120.68,
+        "cacheHitRatePct": 70.18
+      },
+      "pureThink100": {
+        "timeDeltaPct": -0.21,
+        "usdDeltaPct": 111.13
+      }
+    }
+  ]
+}

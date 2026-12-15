@@ -1,0 +1,268 @@
+{
+  "schema": "oswyn-v25-exp3-derived/v1",
+  "source": "exp3-live-primary.json",
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "gateway": "http://127.0.0.1:3425/v1",
+  "turns": 8,
+  "generatedAt": "2026-12-08T01:42:05.435Z",
+  "arms": [
+    {
+      "id": "STANDARD_NON_THINK",
+      "label": "先总结后调用 · 非思考",
+      "turbo": false,
+      "think": false,
+      "effort": "off",
+      "turns": 24,
+      "truncatedTurns": 0,
+      "ttftMs": 942,
+      "decodeTokPerSec": 189.3,
+      "decodeRange": [
+        104,
+        228
+      ],
+      "callDispatchMs": 1375,
+      "tailAfterCallMs": 121,
+      "tailRange": [
+        8,
+        227
+      ],
+      "summaryMs": 233,
+      "summaryRange": [
+        139,
+        883
+      ],
+      "endMs": 1439,
+      "summaryCompliance": 1,
+      "callCompliance": 1,
+      "cacheHitRatio": 0.3186,
+      "prefixRetention": 0.2708,
+      "promptTokens": 58648,
+      "cachedTokens": 18688,
+      "completionTokens": 2454,
+      "costUsd": 0.0075,
+      "thinkTokensMedian": 0
+    },
+    {
+      "id": "TURBO_NON_THINK",
+      "label": "先调用后总结 · 非思考",
+      "turbo": true,
+      "think": false,
+      "effort": "off",
+      "turns": 24,
+      "truncatedTurns": 0,
+      "ttftMs": 1161,
+      "decodeTokPerSec": 143.2,
+      "decodeRange": [
+        75,
+        199
+      ],
+      "callDispatchMs": 1358,
+      "tailAfterCallMs": 576,
+      "tailRange": [
+        398,
+        1274
+      ],
+      "summaryMs": 445,
+      "summaryRange": [
+        239,
+        1148
+      ],
+      "endMs": 2060,
+      "summaryCompliance": 1,
+      "callCompliance": 1,
+      "cacheHitRatio": 0.3099,
+      "prefixRetention": 0.2908,
+      "promptTokens": 59892,
+      "cachedTokens": 18560,
+      "completionTokens": 2713,
+      "costUsd": 0.0079,
+      "thinkTokensMedian": 0
+    },
+    {
+      "id": "STANDARD_THINK",
+      "label": "先总结后调用 · 思考",
+      "turbo": false,
+      "think": true,
+      "effort": "high",
+      "turns": 24,
+      "truncatedTurns": 0,
+      "ttftMs": 1177,
+      "decodeTokPerSec": 286.8,
+      "decodeRange": [
+        157,
+        617
+      ],
+      "callDispatchMs": 1787,
+      "tailAfterCallMs": 103,
+      "tailRange": [
+        1,
+        228
+      ],
+      "summaryMs": 341,
+      "summaryRange": [
+        228,
+        1109
+      ],
+      "endMs": 1823,
+      "summaryCompliance": 1,
+      "callCompliance": 1,
+      "cacheHitRatio": 0.2923,
+      "prefixRetention": 0.2605,
+      "promptTokens": 60864,
+      "cachedTokens": 17792,
+      "completionTokens": 4744,
+      "costUsd": 0.0094,
+      "thinkTokensMedian": 49
+    },
+    {
+      "id": "TURBO_PURE_THINK",
+      "label": "先调用后总结 · 思考",
+      "turbo": true,
+      "think": true,
+      "effort": "high",
+      "turns": 24,
+      "truncatedTurns": 0,
+      "ttftMs": 1543,
+      "decodeTokPerSec": 170.5,
+      "decodeRange": [
+        97,
+        487
+      ],
+      "callDispatchMs": 2021,
+      "tailAfterCallMs": 693,
+      "tailRange": [
+        91,
+        1385
+      ],
+      "summaryMs": 614,
+      "summaryRange": [
+        64,
+        1327
+      ],
+      "endMs": 2810,
+      "summaryCompliance": 1,
+      "callCompliance": 1,
+      "cacheHitRatio": 0.2772,
+      "prefixRetention": 0.2681,
+      "promptTokens": 61409,
+      "cachedTokens": 17024,
+      "completionTokens": 6310,
+      "costUsd": 0.0105,
+      "thinkTokensMedian": 121
+    }
+  ],
+  "reconstruct": [
+    {
+      "pair": "NON_THINK/fast_local",
+      "turns": 24,
+      "standardWalkMs": 38337,
+      "turboWallMs": 51591,
+      "deltaMs": 13254,
+      "deltaPct": 34.57,
+      "workload": "fast_local",
+      "workloadLabel": "快速本地工具 (150ms)",
+      "mode": "NON_THINK",
+      "toolMs": 150
+    },
+    {
+      "pair": "THINK/fast_local",
+      "turns": 24,
+      "standardWalkMs": 52119,
+      "turboWallMs": 75909,
+      "deltaMs": 23790,
+      "deltaPct": 45.65,
+      "workload": "fast_local",
+      "workloadLabel": "快速本地工具 (150ms)",
+      "mode": "THINK",
+      "toolMs": 150
+    },
+    {
+      "pair": "NON_THINK/standard_swe",
+      "turns": 24,
+      "standardWalkMs": 53486,
+      "turboWallMs": 55968,
+      "deltaMs": 2482,
+      "deltaPct": 4.64,
+      "workload": "standard_swe",
+      "workloadLabel": "常规 SWE 工具 (800ms)",
+      "mode": "NON_THINK",
+      "toolMs": 800
+    },
+    {
+      "pair": "THINK/standard_swe",
+      "turns": 24,
+      "standardWalkMs": 67397,
+      "turboWallMs": 80366,
+      "deltaMs": 12969,
+      "deltaPct": 19.24,
+      "workload": "standard_swe",
+      "workloadLabel": "常规 SWE 工具 (800ms)",
+      "mode": "THINK",
+      "toolMs": 800
+    },
+    {
+      "pair": "NON_THINK/heavy_ci",
+      "turns": 24,
+      "standardWalkMs": 94286,
+      "turboWallMs": 95629,
+      "deltaMs": 1343,
+      "deltaPct": 1.42,
+      "workload": "heavy_ci",
+      "workloadLabel": "重型构建/测试 (2500ms)",
+      "mode": "NON_THINK",
+      "toolMs": 2500
+    },
+    {
+      "pair": "THINK/heavy_ci",
+      "turns": 24,
+      "standardWalkMs": 108197,
+      "turboWallMs": 119717,
+      "deltaMs": 11520,
+      "deltaPct": 10.65,
+      "workload": "heavy_ci",
+      "workloadLabel": "重型构建/测试 (2500ms)",
+      "mode": "THINK",
+      "toolMs": 2500
+    },
+    {
+      "pair": "NON_THINK/prod_mixed",
+      "turns": 24,
+      "standardWalkMs": 58130,
+      "turboWallMs": 63721,
+      "deltaMs": 5591,
+      "deltaPct": 9.62,
+      "workload": "prod_mixed",
+      "workloadLabel": "生产混合分布 (150/800/2500ms)",
+      "mode": "NON_THINK",
+      "toolMs": null
+    },
+    {
+      "pair": "THINK/prod_mixed",
+      "turns": 24,
+      "standardWalkMs": 71815,
+      "turboWallMs": 88926,
+      "deltaMs": 17111,
+      "deltaPct": 23.83,
+      "workload": "prod_mixed",
+      "workloadLabel": "生产混合分布 (150/800/2500ms)",
+      "mode": "THINK",
+      "toolMs": null
+    }
+  ],
+  "calibration": {
+    "decodeTokPerSec": 189.3,
+    "impliedSummaryTokens": 44.1,
+    "impliedCallTokens": 28.2,
+    "observedSummaryMs": 233,
+    "observedTailAfterCallMs": 576,
+    "prefixRetentionStandard": 0.2708,
+    "prefixRetentionTurbo": 0.2908,
+    "prefixRetentionRatioTurboOverStandard": 1.0739,
+    "cacheTelemetry": "prefix-granular",
+    "turboPromptOverheadTokens": 26,
+    "omitStandardNonThink": 0,
+    "omitTurboNonThink": 0,
+    "omitStandardThink": 0,
+    "omitTurboThink": 0
+  }
+}

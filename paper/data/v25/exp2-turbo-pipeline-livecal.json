@@ -1,0 +1,168 @@
+{
+  "scale": 0.05,
+  "summaryScale": 0.271,
+  "callScale": 0.25,
+  "steps": [
+    {
+      "step": 1,
+      "toolName": "bash",
+      "toolMs": 800,
+      "summaryMs": 1100,
+      "callMs": 400,
+      "payloadLines": 60
+    },
+    {
+      "step": 2,
+      "toolName": "grep",
+      "toolMs": 200,
+      "summaryMs": 900,
+      "callMs": 350,
+      "payloadLines": 45
+    },
+    {
+      "step": 3,
+      "toolName": "bash",
+      "toolMs": 2400,
+      "summaryMs": 1200,
+      "callMs": 450,
+      "payloadLines": 90
+    },
+    {
+      "step": 4,
+      "toolName": "read",
+      "toolMs": 150,
+      "summaryMs": 850,
+      "callMs": 300,
+      "payloadLines": 55
+    },
+    {
+      "step": 5,
+      "toolName": "bash",
+      "toolMs": 1500,
+      "summaryMs": 1000,
+      "callMs": 400,
+      "payloadLines": 80
+    },
+    {
+      "step": 6,
+      "toolName": "bash",
+      "toolMs": 900,
+      "summaryMs": 950,
+      "callMs": 350,
+      "payloadLines": 50
+    },
+    {
+      "step": 7,
+      "toolName": "grep",
+      "toolMs": 180,
+      "summaryMs": 800,
+      "callMs": 300,
+      "payloadLines": 40
+    },
+    {
+      "step": 8,
+      "toolName": "bash",
+      "toolMs": 2600,
+      "summaryMs": 1150,
+      "callMs": 420,
+      "payloadLines": 100
+    },
+    {
+      "step": 9,
+      "toolName": "bash",
+      "toolMs": 700,
+      "summaryMs": 900,
+      "callMs": 360,
+      "payloadLines": 65
+    },
+    {
+      "step": 10,
+      "toolName": "bash",
+      "toolMs": 1800,
+      "summaryMs": 1050,
+      "callMs": 380,
+      "payloadLines": 75
+    },
+    {
+      "step": 11,
+      "toolName": "read",
+      "toolMs": 160,
+      "summaryMs": 850,
+      "callMs": 310,
+      "payloadLines": 48
+    },
+    {
+      "step": 12,
+      "toolName": "bash",
+      "toolMs": 1100,
+      "summaryMs": 950,
+      "callMs": 370,
+      "payloadLines": 70
+    }
+  ],
+  "results": [
+    {
+      "mode": "STANDARD",
+      "steps": 12,
+      "measuredScaledMs": 880.6,
+      "equivalentRealSec": 17.61,
+      "correctlyCompressed": 12,
+      "misTargeted": 0,
+      "coordinatorStats": {
+        "stepsCallFirst": 0,
+        "stepsSummaryFirst": 0,
+        "thinkingFallbacks": 0,
+        "earlyDispatches": 0,
+        "summaryCompletedBeforeTool": 0,
+        "summaryCompletedAfterTool": 0,
+        "deferredApplies": 0,
+        "overlappedMsTotal": 0,
+        "toolExecMsTotal": 0,
+        "summaryStreamMsTotal": 0
+      },
+      "speedupPct": 0
+    },
+    {
+      "mode": "TURBO_STRICT",
+      "steps": 12,
+      "measuredScaledMs": 739.5,
+      "equivalentRealSec": 14.79,
+      "correctlyCompressed": 12,
+      "misTargeted": 0,
+      "coordinatorStats": {
+        "stepsCallFirst": 0,
+        "stepsSummaryFirst": 0,
+        "thinkingFallbacks": 0,
+        "earlyDispatches": 12,
+        "summaryCompletedBeforeTool": 8,
+        "summaryCompletedAfterTool": 4,
+        "deferredApplies": 0,
+        "overlappedMsTotal": 165,
+        "toolExecMsTotal": 648,
+        "summaryStreamMsTotal": 184
+      },
+      "speedupPct": 16.01
+    },
+    {
+      "mode": "TURBO_OPTIMISTIC",
+      "steps": 12,
+      "measuredScaledMs": 790.4,
+      "equivalentRealSec": 15.81,
+      "correctlyCompressed": 12,
+      "misTargeted": 0,
+      "coordinatorStats": {
+        "stepsCallFirst": 0,
+        "stepsSummaryFirst": 0,
+        "thinkingFallbacks": 0,
+        "earlyDispatches": 12,
+        "summaryCompletedBeforeTool": 8,
+        "summaryCompletedAfterTool": 4,
+        "deferredApplies": 4,
+        "overlappedMsTotal": 157,
+        "toolExecMsTotal": 642,
+        "summaryStreamMsTotal": 169
+      },
+      "speedupPct": 10.22
+    }
+  ]
+}

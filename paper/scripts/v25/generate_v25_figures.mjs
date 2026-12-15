@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 /**
  * Generate publication-grade SVG figures for OSWYN v2.5 paper.
- * Reads paper/data/v25/exp1-turbo-replay-benchmark.json & exp2-turbo-pipeline-harness.json.
+ *
+ * Figures 2 and 3 replay the measured constants from
+ * paper/data/v25/exp1-turbo-replay-livecal.json (212 tok/s, r = 1).
+ * Call-first (Turbo) mode replaces R_{t-1} at the same point as standard mode,
+ * so it carries no extra cache penalty.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,8 +14,17 @@ const dataDir = path.join(process.cwd(), 'paper', 'data', 'v25');
 const figDir = path.join(process.cwd(), 'paper', 'figures');
 fs.mkdirSync(figDir, { recursive: true });
 
-const exp1 = JSON.parse(fs.readFileSync(path.join(dataDir, 'exp1-turbo-replay-benchmark.json'), 'utf8'));
-const exp2 = JSON.parse(fs.readFileSync(path.join(dataDir, 'exp2-turbo-pipeline-harness.json'), 'utf8'));
+const live = JSON.parse(fs.readFileSync(path.join(dataDir, 'exp1-turbo-replay-livecal.json'), 'utf8'));
+const TOK_PER_SEC = 212;
+
+const rowOf = (sweep, wl, policy) =>
+  live.matrix.find(
+    (r) => r.sweep === sweep && r.decodeTokPerSec === TOK_PER_SEC && r.workload === wl && r.policy === policy
+  );
+const thinkRow = (tr, policy) =>
+  live.matrix.find(
+    (r) => r.sweep === 'thinking_ratio' && r.decodeTokPerSec === TOK_PER_SEC && r.thinkingRatio === tr && r.policy === policy
+  );
 
 // ── Figure 1: Pipeline Timeline (Standard vs Turbo-Strict vs Turbo-Optimistic) ──
 const fig1 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 320" width="880" height="320" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif">
@@ -68,13 +81,13 @@ const fig1 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 320" widt
       <rect x="276" y="0" width="160" height="20" rx="3" fill="#ef4444" fill-opacity="0.16" stroke="#ef4444" stroke-dasharray="3,2"/>
       <text x="356" y="14" text-anchor="middle" font-size="10" fill="#b91c1c" font-weight="600">提前发送（R_{t-1} 未压缩！）</text>
       <rect x="244" y="24" width="132" height="20" rx="3" fill="#f59e0b"/><text x="310" y="38" text-anchor="middle" font-size="10" fill="#fff" font-weight="600">Summary 迟到 → 下步二次缓存失效</text>
-      <text x="448" y="26" font-size="11.5" font-weight="700" fill="#dc2626">缓存命中率 −24.3pp / 费用 +171%</text>
+      <text x="448" y="26" font-size="11.5" font-weight="700" fill="#dc2626">缓存命中率 −12.5pp / 费用 +87%（混合负载）</text>
     </g>
   </g>
 </svg>`;
 fs.writeFileSync(path.join(figDir, 'fig-v25-pipeline-timeline.svg'), fig1);
 
-// ── Figure 2: Latency Reduction vs Uncached Token Delta across Workloads ──
+// ── Figure 2: Latency change vs uncached input tokens (measured constants, 212 tok/s, r = 1) ──
 const wlOrder = ['fast_local', 'standard_swe', 'heavy_ci', 'prod_mixed'];
 const wlLabels = {
   fast_local: '快速本地 (150ms)',
@@ -82,123 +95,161 @@ const wlLabels = {
   heavy_ci: '重型构建 (2500ms)',
   prod_mixed: '生产混合分布'
 };
-const rows60 = exp1.matrix.filter((r) => r.sweep === 'workload_non_thinking' && r.decodeTokPerSec === 60);
+
+const A_ZERO = 240, A_PX = 12.5, A_GX0 = 152, A_STEP = 205;
+const B_ZERO = 512, B_PX = 110 / 900;
+const sign = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
+
+const timeBar = (x, v, fill, ink) => {
+  const hgt = Math.max(3, Math.abs(v) * A_PX);
+  const y = v <= 0 ? A_ZERO - hgt : A_ZERO;
+  const ly = v <= 0 ? y - 8 : A_ZERO + hgt + 15;
+  return `<rect x="${x}" y="${y}" width="44" height="${hgt}" rx="4" fill="${fill}"/>` +
+    `<text x="${x + 22}" y="${ly}" text-anchor="middle" font-size="11" font-weight="700" fill="${ink}">${sign(v)}${Math.abs(v).toFixed(2)}%</text>`;
+};
+const tokBar = (x, v, fill) => {
+  const hgt = Math.max(3, v * B_PX);
+  return `<rect x="${x}" y="${B_ZERO - hgt}" width="34" height="${hgt}" rx="3" fill="${fill}"/>` +
+    `<text x="${x + 17}" y="${B_ZERO - hgt - 7}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#334155">${v.toFixed(2)}</text>`;
+};
 
 let barsTime = '';
-let barsCost = '';
+let barsTok = '';
 wlOrder.forEach((wl, idx) => {
-  const gx = 72 + idx * 188;
-  const h = rows60.find((r) => r.workload === wl && r.policy === 'TURBO_HYBRID');
-  const o = rows60.find((r) => r.workload === wl && r.policy === 'TURBO_OPTIMISTIC');
+  const gx = A_GX0 + idx * A_STEP;
+  const std = rowOf('workload_non_thinking', wl, 'STANDARD');
+  const hyb = rowOf('workload_non_thinking', wl, 'TURBO_HYBRID');
+  const opt = rowOf('workload_non_thinking', wl, 'TURBO_OPTIMISTIC');
 
-  // Time saved % (positive bar height = -timeDeltaPct, max 28%)
-  const hSave = Math.max(0, -h.timeDeltaPct);
-  const oSave = Math.max(0, -o.timeDeltaPct);
-  const hH = (hSave / 28) * 145;
-  const oH = (oSave / 28) * 145;
+  barsTime += timeBar(gx - 46, hyb.timeDeltaPct, '#2563eb', '#1e40af') +
+    timeBar(gx + 2, opt.timeDeltaPct, '#f97316', '#c2410c') +
+    `<text x="${gx}" y="334" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">${wlLabels[wl]}</text>`;
 
-  barsTime += `
-    <g transform="translate(${gx}, 0)">
-      <rect x="14" y="${195 - hH}" width="44" height="${hH}" rx="4" fill="#2563eb"/>
-      <text x="36" y="${189 - hH}" text-anchor="middle" font-size="11" font-weight="700" fill="#1e40af">−${hSave.toFixed(1)}%</text>
-      <rect x="68" y="${195 - oH}" width="44" height="${oH}" rx="4" fill="#f97316"/>
-      <text x="90" y="${189 - oH}" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">−${oSave.toFixed(1)}%</text>
-      <text x="63" y="214" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">${wlLabels[wl]}</text>
-    </g>`;
-
-  // USD delta % (capped display scale at 220%)
-  const hUsd = Math.max(0, h.usdDeltaPct);
-  const oUsd = Math.max(0, o.usdDeltaPct);
-  const hU = (hUsd / 230) * 120;
-  const oU = (oUsd / 230) * 120;
-
-  barsCost += `
-    <g transform="translate(${gx}, 0)">
-      <rect x="14" y="${370 - hU}" width="44" height="${Math.max(4, hU)}" rx="4" fill="#2563eb" fill-opacity="0.82"/>
-      <text x="36" y="${364 - hU}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">+${hUsd.toFixed(1)}%</text>
-      <rect x="68" y="${370 - oU}" width="44" height="${Math.max(4, oU)}" rx="4" fill="#dc2626" fill-opacity="0.85"/>
-      <text x="90" y="${364 - oU}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b91c1c">+${oUsd.toFixed(1)}%</text>
-      <text x="63" y="388" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">${wlLabels[wl]}</text>
-    </g>`;
+  barsTok += tokBar(gx - 56, std.uncachedMTokPerReplay, '#64748b') +
+    tokBar(gx - 17, hyb.uncachedMTokPerReplay, '#2563eb') +
+    tokBar(gx + 22, opt.uncachedMTokPerReplay, '#f97316') +
+    `<text x="${gx}" y="536" text-anchor="middle" font-size="11.5" font-weight="600" fill="#334155">${wlLabels[wl]}</text>`;
 });
 
-const fig2 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 420" width="860" height="420" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif">
-  <rect width="860" height="420" fill="#ffffff" rx="10"/>
-  <text x="24" y="30" font-size="15.5" font-weight="700" fill="#0f172a">图 2 · 293 真实会话重放：不同工具耗时分布下的任务提速与成本增幅对比（60 tok/s，非思考）</text>
-  <g transform="translate(560, 18)" font-size="11" fill="#334155">
-    <rect x="0" y="0" width="12" height="12" rx="2" fill="#2563eb"/><text x="16" y="10">Turbo-Strict (等待落盘)</text>
-    <rect x="150" y="0" width="12" height="12" rx="2" fill="#f97316"/><text x="166" y="10">Turbo-Optimistic (非阻塞)</text>
+const fig2 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" width="900" height="560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif">
+  <rect width="900" height="560" fill="#ffffff" rx="10"/>
+  <text x="24" y="30" font-size="15.5" font-weight="700" fill="#0f172a">图 2 · 实测常量重放（212 tok/s, r=1）：不同工具耗时分布下的任务提速与未缓存输入</text>
+  <text x="24" y="52" font-size="11.5" fill="#64748b">293 真实会话重放 · 非思考负载 · Turbo-Hybrid 费用 +0.02%（无额外缓存代价）</text>
+  <g transform="translate(24, 62)" font-size="11" fill="#334155">
+    <rect x="0" y="0" width="12" height="12" rx="2" fill="#64748b"/><text x="16" y="10">Standard</text>
+    <rect x="96" y="0" width="12" height="12" rx="2" fill="#2563eb"/><text x="112" y="10">Turbo-Hybrid (等待落盘)</text>
+    <rect x="292" y="0" width="12" height="12" rx="2" fill="#f97316"/><text x="308" y="10">Turbo-Optimistic (非阻塞)</text>
   </g>
 
-  <!-- Panel A: Task Time Reduction -->
-  <text x="24" y="54" font-size="12" font-weight="700" fill="#1e293b">A. 全任务墙钟时长降幅（越高越快）</text>
-  <line x1="60" y1="195" x2="830" y2="195" stroke="#cbd5e1" stroke-width="1.2"/>
-  <line x1="60" y1="143" x2="830" y2="143" stroke="#e2e8f0" stroke-dasharray="3,3"/>
-  <line x1="60" y1="91" x2="830" y2="91" stroke="#e2e8f0" stroke-dasharray="3,3"/>
-  <text x="52" y="199" text-anchor="end" font-size="10" fill="#64748b">0%</text>
-  <text x="52" y="147" text-anchor="end" font-size="10" fill="#64748b">10%</text>
-  <text x="52" y="95" text-anchor="end" font-size="10" fill="#64748b">20%</text>
+  <!-- Panel A: task wall-clock change -->
+  <text x="24" y="100" font-size="12" font-weight="700" fill="#1e293b">A. 全任务墙钟时长变化（负值 = 更快）</text>
+  <line x1="60" y1="240" x2="860" y2="240" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="60" y1="177.5" x2="860" y2="177.5" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="302.5" x2="860" y2="302.5" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="52" y="244" text-anchor="end" font-size="10" fill="#64748b">0%</text>
+  <text x="52" y="181.5" text-anchor="end" font-size="10" fill="#64748b">−5%</text>
+  <text x="52" y="306.5" text-anchor="end" font-size="10" fill="#64748b">+5%</text>
   ${barsTime}
 
-  <!-- Panel B: USD Cost Increase -->
-  <text x="24" y="244" font-size="12" font-weight="700" fill="#1e293b">B. 全任务费用增幅（越低越省，反映未缓存 Token 与缓存失效代价）</text>
-  <line x1="60" y1="370" x2="830" y2="370" stroke="#cbd5e1" stroke-width="1.2"/>
-  <line x1="60" y1="318" x2="830" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
-  <line x1="60" y1="266" x2="830" y2="266" stroke="#e2e8f0" stroke-dasharray="3,3"/>
-  <text x="52" y="374" text-anchor="end" font-size="10" fill="#64748b">0%</text>
-  <text x="52" y="322" text-anchor="end" font-size="10" fill="#64748b">+100%</text>
-  <text x="52" y="270" text-anchor="end" font-size="10" fill="#64748b">+200%</text>
-  ${barsCost}
+  <!-- Panel B: uncached input tokens -->
+  <text x="24" y="372" font-size="12" font-weight="700" fill="#1e293b">B. 未缓存输入 Token（MTok / 次重放，越低越省）</text>
+  <line x1="60" y1="512" x2="860" y2="512" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="60" y1="475.3" x2="860" y2="475.3" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="438.7" x2="860" y2="438.7" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="402" x2="860" y2="402" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="52" y="516" text-anchor="end" font-size="10" fill="#64748b">0</text>
+  <text x="52" y="479.3" text-anchor="end" font-size="10" fill="#64748b">300</text>
+  <text x="52" y="442.7" text-anchor="end" font-size="10" fill="#64748b">600</text>
+  <text x="52" y="406" text-anchor="end" font-size="10" fill="#64748b">900</text>
+  <text x="880" y="392" text-anchor="end" font-size="11" fill="#64748b">Turbo-Hybrid 未缓存输入 +0.02% · 费用 +0.02%</text>
+  ${barsTok}
 </svg>`;
 fs.writeFileSync(path.join(figDir, 'fig-v25-latency-vs-tokens.svg'), fig2);
 
-// ── Figure 3: Thinking Mode Ablation (Standard vs Turbo-Hybrid vs Turbo-Pure) ──
-const thinkRows = exp1.matrix.filter((r) => r.sweep === 'thinking_ratio');
+// ── Figure 3: Thinking-mode ablation (measured constants, 212 tok/s, r = 1) ──
 const ratios = [0, 0.5, 1.0];
+const C_ZERO = 252, C_PX = 14, C_GX0 = 235, C_STEP = 225;
+const D_ZERO = 470, D_PX = 26;
+
+const tBar = (x, v, fill, ink) => {
+  const hgt = Math.max(3, Math.abs(v) * C_PX);
+  return `<rect x="${x}" y="${C_ZERO - hgt}" width="48" height="${hgt}" rx="4" fill="${fill}"/>` +
+    `<text x="${x + 24}" y="${C_ZERO - hgt - 8}" text-anchor="middle" font-size="11" font-weight="700" fill="${ink}">${sign(v)}${Math.abs(v).toFixed(2)}%</text>`;
+};
+const oBar = (x, v, fill, ink) => {
+  const hgt = Math.max(3, v * D_PX);
+  return `<rect x="${x}" y="${D_ZERO - hgt}" width="48" height="${hgt}" rx="4" fill="${fill}"/>` +
+    `<text x="${x + 24}" y="${D_ZERO - hgt - 8}" text-anchor="middle" font-size="11" font-weight="700" fill="${ink}">${v.toFixed(2)}%</text>`;
+};
+
 let thinkBars = '';
+let omitBars = '';
 ratios.forEach((tr, idx) => {
-  const gx = 90 + idx * 245;
-  const std = thinkRows.find((r) => r.thinkingRatio === tr && r.policy === 'STANDARD');
-  const hyb = thinkRows.find((r) => r.thinkingRatio === tr && r.policy === 'TURBO_HYBRID');
-  const pur = thinkRows.find((r) => r.thinkingRatio === tr && r.policy === 'TURBO_PURE');
+  const gx = C_GX0 + idx * C_STEP;
+  const hyb = thinkRow(tr, 'TURBO_HYBRID');
+  const pur = thinkRow(tr, 'TURBO_PURE');
 
-  const hStd = (std.summaryOmissionRatePct / 25) * 140;
-  const hHyb = (hyb.summaryOmissionRatePct / 25) * 140;
-  const hPur = (pur.summaryOmissionRatePct / 25) * 140;
+  thinkBars += tBar(gx - 52, hyb.timeDeltaPct, '#2563eb', '#1e40af') +
+    tBar(gx + 4, pur.timeDeltaPct, '#ef4444', '#b91c1c') +
+    `<text x="${gx}" y="274" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">思考占比 ${Math.round(tr * 100)}%</text>`;
 
-  thinkBars += `
-    <g transform="translate(${gx}, 0)">
-      <rect x="0" y="${230 - hStd}" width="46" height="${Math.max(4, hStd)}" rx="4" fill="#64748b"/>
-      <text x="23" y="${223 - hStd}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#475569">${std.summaryOmissionRatePct}%</text>
-
-      <rect x="56" y="${230 - hHyb}" width="46" height="${Math.max(4, hHyb)}" rx="4" fill="#10b981"/>
-      <text x="79" y="${223 - hHyb}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#047857">${hyb.summaryOmissionRatePct}%</text>
-
-      <rect x="112" y="${230 - hPur}" width="46" height="${Math.max(4, hPur)}" rx="4" fill="#ef4444"/>
-      <text x="135" y="${223 - hPur}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b91c1c">${pur.summaryOmissionRatePct}%</text>
-
-      <text x="79" y="250" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">思考占比 ${Math.round(tr * 100)}%</text>
-      <text x="79" y="266" text-anchor="middle" font-size="10" fill="#64748b">Hybrid 提速 ${hyb.timeDeltaPct}% · 费用 ${hyb.usdDeltaPct >= 0 ? '+' : ''}${hyb.usdDeltaPct}%</text>
-      <text x="79" y="280" text-anchor="middle" font-size="10" fill="#b91c1c">Pure 提速 ${pur.timeDeltaPct}% · 费用 +${pur.usdDeltaPct}%</text>
-    </g>`;
+  omitBars += oBar(gx - 52, pur.summaryOmissionRatePct, '#ef4444', '#b91c1c') +
+    oBar(gx + 4, hyb.summaryOmissionRatePct, '#2563eb', '#1e40af') +
+    `<text x="${gx}" y="492" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">思考占比 ${Math.round(tr * 100)}%</text>`;
 });
 
-const fig3 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 310" width="840" height="310" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif">
-  <rect width="840" height="310" fill="#ffffff" rx="10"/>
-  <text x="24" y="32" font-size="15.5" font-weight="700" fill="#0f172a">图 3 · 思考模式消融：总结遗忘率、提速与成本权衡（生产混合负载，60 tok/s）</text>
-  <g transform="translate(24, 48)" font-size="11" fill="#334155">
-    <rect x="0" y="0" width="12" height="12" rx="2" fill="#64748b"/><text x="16" y="10">Standard (始终先总结)</text>
-    <rect x="160" y="0" width="12" height="12" rx="2" fill="#10b981"/><text x="176" y="10">Turbo-Hybrid (思考自动回退先总结，推荐)</text>
-    <rect x="420" y="0" width="12" height="12" rx="2" fill="#ef4444"/><text x="436" y="10">Turbo-Pure (思考期也强行调用优先)</text>
+const fig3 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" width="900" height="520" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif">
+  <rect width="900" height="520" fill="#ffffff" rx="10"/>
+  <text x="24" y="30" font-size="15.5" font-weight="700" fill="#0f172a">图 3 · 实测常量重放（212 tok/s）：思考模式消融 —— 时长变化与总结遗漏率</text>
+  <text x="24" y="52" font-size="11.5" fill="#64748b">生产混合负载 · r=1 · Turbo-Hybrid 遗漏率恒为 0.00%，Turbo-Pure 在 100% 思考下遗漏 4.23%</text>
+  <g transform="translate(24, 62)" font-size="11" fill="#334155">
+    <rect x="0" y="0" width="12" height="12" rx="2" fill="#2563eb"/><text x="16" y="10">Turbo-Hybrid (思考自动回退先总结，推荐)</text>
+    <rect x="262" y="0" width="12" height="12" rx="2" fill="#ef4444"/><text x="278" y="10">Turbo-Pure (思考期也强行调用优先)</text>
   </g>
-  <line x1="60" y1="230" x2="800" y2="230" stroke="#cbd5e1" stroke-width="1.2"/>
-  <line x1="60" y1="174" x2="800" y2="174" stroke="#e2e8f0" stroke-dasharray="3,3"/>
-  <line x1="60" y1="118" x2="800" y2="118" stroke="#e2e8f0" stroke-dasharray="3,3"/>
-  <text x="52" y="234" text-anchor="end" font-size="10" fill="#64748b">0%</text>
-  <text x="52" y="178" text-anchor="end" font-size="10" fill="#64748b">10%</text>
-  <text x="52" y="122" text-anchor="end" font-size="10" fill="#64748b">20%</text>
+
+  <!-- Panel A: wall-clock change -->
+  <text x="24" y="100" font-size="12" font-weight="700" fill="#1e293b">A. 全任务墙钟时长变化（负值 = 更快）</text>
+  <line x1="60" y1="252" x2="860" y2="252" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="60" y1="224" x2="860" y2="224" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="196" x2="860" y2="196" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="168" x2="860" y2="168" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="52" y="256" text-anchor="end" font-size="10" fill="#64748b">0%</text>
+  <text x="52" y="228" text-anchor="end" font-size="10" fill="#64748b">−2%</text>
+  <text x="52" y="200" text-anchor="end" font-size="10" fill="#64748b">−4%</text>
+  <text x="52" y="172" text-anchor="end" font-size="10" fill="#64748b">−6%</text>
   ${thinkBars}
+
+  <!-- Panel B: summary omission rate -->
+  <text x="24" y="318" font-size="12" font-weight="700" fill="#1e293b">B. 总结遗漏率（越低越安全）</text>
+  <line x1="60" y1="470" x2="860" y2="470" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="60" y1="418" x2="860" y2="418" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <line x1="60" y1="366" x2="860" y2="366" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="52" y="474" text-anchor="end" font-size="10" fill="#64748b">0%</text>
+  <text x="52" y="422" text-anchor="end" font-size="10" fill="#64748b">2%</text>
+  <text x="52" y="370" text-anchor="end" font-size="10" fill="#64748b">4%</text>
+  ${omitBars}
 </svg>`;
 fs.writeFileSync(path.join(figDir, 'fig-v25-thinking-hybrid-ablation.svg'), fig3);
 
-console.log('Generated 3 SVG figures in paper/figures/: fig-v25-pipeline-timeline.svg, fig-v25-latency-vs-tokens.svg, fig-v25-thinking-hybrid-ablation.svg');
+// ── summary ──
+const wlOut = {};
+wlOrder.forEach((wl) => {
+  const std = rowOf('workload_non_thinking', wl, 'STANDARD');
+  const hyb = rowOf('workload_non_thinking', wl, 'TURBO_HYBRID');
+  const opt = rowOf('workload_non_thinking', wl, 'TURBO_OPTIMISTIC');
+  wlOut[wl] = {
+    timeHybrid: hyb.timeDeltaPct,
+    timeOptimistic: opt.timeDeltaPct,
+    tok: [std.uncachedMTokPerReplay, hyb.uncachedMTokPerReplay, opt.uncachedMTokPerReplay],
+    usdHybrid: hyb.usdDeltaPct
+  };
+});
+const thOut = ratios.map((tr) => ({
+  ratio: tr,
+  timeHybrid: thinkRow(tr, 'TURBO_HYBRID').timeDeltaPct,
+  timePure: thinkRow(tr, 'TURBO_PURE').timeDeltaPct,
+  omitPure: thinkRow(tr, 'TURBO_PURE').summaryOmissionRatePct,
+  omitHybrid: thinkRow(tr, 'TURBO_HYBRID').summaryOmissionRatePct
+}));
+console.log('Generated 3 SVG figures in paper/figures/ (212 tok/s, r=1)');
+console.log(JSON.stringify({ tokPerSec: TOK_PER_SEC, workloads: wlOut, thinking: thOut }, null, 1));

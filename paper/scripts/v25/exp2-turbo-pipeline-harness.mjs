@@ -18,6 +18,12 @@ import { applyFromAssistantMessage } from '../../../lib/presets/standard.js';
 
 const SCALE = 0.05; // 1000ms simulated = 50ms real wall-clock (preserves exact ratio)
 
+// Live-calibration knobs (exp3). The step table below was designed around 800-1200 ms of
+// summary streaming and 300-450 ms call markers. exp3 measured ~0.36 s and ~0.02 s on
+// workbuddy/deepseek-v4.1-flash, so §4 can be re-run at real magnitudes while keeping the
+// coordinator logic under test unchanged.
+const SUMMARY_SCALE = Number(process.env.OSWYN_SUMMARY_SCALE || 1);
+const CALL_SCALE = Number(process.env.OSWYN_CALL_SCALE || 1);
 const STEPS = [
   { step: 1, toolName: 'bash', toolMs: 800, summaryMs: 1100, callMs: 400, payloadLines: 60 },
   { step: 2, toolName: 'grep', toolMs: 200, summaryMs: 900, callMs: 350, payloadLines: 45 },
@@ -89,8 +95,8 @@ async function runMode(mode) {
 
     if (mode === 'STANDARD') {
       // Serial: summary streams -> call streams -> tool executes -> flush
-      await sleep(st.summaryMs);
-      await sleep(st.callMs);
+      await sleep(st.summaryMs * SUMMARY_SCALE);
+      await sleep(st.callMs * CALL_SCALE);
       const aEv = session.append('assistant/message', { message: assistantMsg });
       await sleep(st.toolMs);
       session.append('tool/result', {
@@ -103,7 +109,7 @@ async function runMode(mode) {
       }
     } else {
       // Turbo: call streams -> IMMEDIATELY dispatch tool in parallel with summary streaming!
-      await sleep(st.callMs);
+      await sleep(st.callMs * CALL_SCALE);
       const stepKey = `1:${st.step}`;
       const toolPromise = coord.onToolCallReady(stepKey, {
         callIds: [currCallId],
@@ -115,7 +121,7 @@ async function runMode(mode) {
         }
       });
 
-      const summaryPromise = sleep(st.summaryMs).then(() => {
+      const summaryPromise = sleep(st.summaryMs * SUMMARY_SCALE).then(() => {
         const aEv = session.append('assistant/message', { message: assistantMsg });
         coord.onSummaryComplete(stepKey, { seq: aEv.seq, message: assistantMsg, turn: 1, step: st.step });
       });
@@ -170,8 +176,8 @@ for (const r of results) {
 const outDir = path.join(process.cwd(), 'paper', 'data', 'v25');
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(
-  path.join(outDir, 'exp2-turbo-pipeline-harness.json'),
-  JSON.stringify({ scale: SCALE, steps: STEPS, results }, null, 2)
+  process.env.OSWYN_OUT || path.join(outDir, 'exp2-turbo-pipeline-harness.json'),
+  JSON.stringify({ scale: SCALE, summaryScale: SUMMARY_SCALE, callScale: CALL_SCALE, steps: STEPS, results }, null, 2)
 );
 
 console.log('=== EXP 2: REAL-RUNTIME TURBO COORDINATOR HARNESS (12 STEPS) ===');

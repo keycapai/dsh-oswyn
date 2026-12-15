@@ -1,0 +1,65 @@
+{
+  "schema": "oswyn-v25-cache-telemetry-probe/1",
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "gateway": "http://127.0.0.1:3425/v1",
+  "at": "2026-12-08T01:54:16.336Z",
+  "shapes": {
+    "A": {
+      "label": "identical prompt",
+      "first": {
+        "status": 200,
+        "ms": 6363,
+        "promptTokens": 923,
+        "cachedTokens": 0,
+        "content": "I see the tool returned a series of latency values across 44 rows (row 0 through row 44). Here's a quick summary of the "
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 1746,
+        "promptTokens": 923,
+        "cachedTokens": 768,
+        "content": "I see the latency data you've provided. Let me summarize what's here.\n\nThe data shows a repeating pattern of latency val"
+      }
+    },
+    "B": {
+      "label": "shared system + new suffix",
+      "first": {
+        "status": 200,
+        "ms": 843,
+        "promptTokens": 927,
+        "cachedTokens": 0,
+        "content": "你贴的是一段逐行延迟数据，末尾还有 `step=2`，但没有说明想让我做什么。为避免我猜错方向，先确认一下你的需求。常见几种可能：\n\n"
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 774,
+        "promptTokens": 927,
+        "cachedTokens": 768,
+        "content": "我看到你贴出的是一段运行日志：一组 `row` 的 `latency` 值，末尾是 `step=2`。\n\n目前我还没有足够上下文判断你想让我做什么。"
+      }
+    },
+    "C": {
+      "label": "rewritten history (OSWYN-like)",
+      "first": {
+        "status": 200,
+        "ms": 2002,
+        "promptTokens": 619,
+        "cachedTokens": 0,
+        "content": "I don't have any prior context to continue from — the only thing in this conversation is \"45 batches OK\" followed by \"ok"
+      },
+      "repeat": {
+        "status": 200,
+        "ms": 1700,
+        "promptTokens": 619,
+        "cachedTokens": 256,
+        "content": "The most recent user message was an empty \"continue\" prompt with no prior substantive task except a distilled status lin"
+      }
+    }
+  },
+  "verdict": {
+    "exactRepeatCached": true,
+    "prefixReuseCached": true,
+    "rewrittenHistoryCached": true,
+    "prefixGranular": true
+  }
+}

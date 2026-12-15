@@ -4,11 +4,11 @@
 
 ![dsh-oswyn](docs/preview.svg)
 
-### **Scaling in for better scaling out** — DeepSeek Harness 原生上下文精炼与多信号轮次蒸馏引擎 (v2.4)
+### **Scaling in for better scaling out** — DeepSeek Harness 原生上下文精炼与多信号轮次蒸馏引擎 (v2.5)
 
-[![Version](https://img.shields.io/badge/version-2.4.0-blue.svg)](https://www.npmjs.com/package/dsh-oswyn)
+[![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)](https://www.npmjs.com/package/dsh-oswyn)
 [![npm](https://img.shields.io/npm/v/dsh-oswyn.svg)](https://www.npmjs.com/package/dsh-oswyn)
-[![Tests](https://img.shields.io/badge/unit_tests-163_passed_%28100%25%29-brightgreen.svg)](test)
+[![Tests](https://img.shields.io/badge/unit_tests-345_passed_%28100%25%29-brightgreen.svg)](test)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-DeepSeek_Harness_Native-orange.svg)](https://github.com/deepseek-ai)
 [![Paper (ZH)](https://img.shields.io/badge/paper_(zh)-oswyn--paper.md-purple.svg)](paper/oswyn-paper.md)
@@ -22,6 +22,7 @@
 > - **180+ 组完整评测数据集与自动化脚本**：[`paper/data/`](paper/data/) 及 [`paper/scripts/`](paper/scripts/)
 > - **v2.3 专题论文（后缓存深层精炼 · 多模态按轮召回）**：[**`paper/oswyn-v2.3-post-cache-distill-paper.md`**](paper/oswyn-v2.3-post-cache-distill-paper.md)
 > - **v2.4 专题论文（多信号触发 · 粘滞锁存 · 即时执行，含体积/轮次/上限/防抖下限的实证标定）**：[**`paper/oswyn-v2.4-multi-signal-trigger-paper.md`**](paper/oswyn-v2.4-multi-signal-trigger-paper.md)
+> - **v2.5 专题论文（Turbo 流水线模式 · 协议限制实证与暂缓说明）**：[**`paper/oswyn-v2.5-turbo-pipeline-paper.md`**](paper/oswyn-v2.5-turbo-pipeline-paper.md)（因当前 LLM API 协议与模型解码限制暂无法在单步内实现「工具调用 + 后置总结」真正并行，设置中暂时隐藏 Turbo 选项并默认关闭，相关代码与实证数据完整保留，待协议支持后重新启用）
 >
 > *注：本 README 聚焦于工程架构、核心原语、快速上手与生产配置。完整的数学推导、理论假说、消融实验与基准评测请参阅上述论文。*
 
@@ -186,6 +187,9 @@ await ctx.start();
 | `triggerCeilingTokens` | `number` | `256000` | 最大上下文安全阀，总上下文超限时强制触发并绕过最小收益门槛。 |
 | `cacheTtlHours` | `number` | `24` | 缓存空闲超时时长（小时），超时后自动触发蒸馏。 |
 | `deepTurnBadge` | `boolean` | `true` | 是否在已完成轮次蒸馏的历史轮次下方显示「已轮次蒸馏」标记条。 |
+| `turboMode` | `boolean` | `false` | **v2.5 Turbo 流水线模式（暂隐藏 / 默认关闭）**：因当前 LLM API 协议与模型解码限制，无法在调用工具后的同一轮内继续流式输出后置 `result-summary` 以实现真正并行（`openai-completions` 在 `tool_calls` 后立即以 `finish_reason: "tool_calls"` 截断；`openai-responses` 虽在 schema 层面允许后置 `message` 且实时吐出 `block-end`，但现有模型仍会在 `function_call` 后立刻停止生成并将总结推迟到下一步）。目前默认按原「先总结、后调用」方式运行，设置界面暂时隐藏 Turbo 配置项，统计仅展示**额外输出时间**；完整实现代码与测试结果保留在仓库中，待上游协议与模型支持后置文本流式输出后再重新启用。 |
+| `turboKeepSummaryFirstWhenThinking` | `boolean` | `true` | （仅在显式开启 `turboMode: true` 时生效）控制是否在静态系统提示词中附带「思考步可先总结再调用」的额外指引，不在会话中途动态切换提示词以保护 KV 缓存。 |
+| `turboAwaitSummaryBeforeNextSend` | `boolean` | `true` | （仅在显式开启 `turboMode: true` 时生效）阻塞等待后置总结落盘并替换 `R_{t-1}` 后才构造下一次请求，保持前缀与标准模式一致。 |
 
 ### 斜杠命令（Slash Commands）
 - **`/oswyn`**：查看全局与当前会话压缩账本、轮次蒸馏状态，以及当前上下文的**已压缩量（含系统提示词）**与**未压缩量**。

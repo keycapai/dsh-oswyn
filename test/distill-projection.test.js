@@ -13,8 +13,11 @@ import {
   oswynDistillProjection,
   buildDistillReplacements,
   distillAssistantMessage,
-  distillToolMessage
+  distillToolMessage,
+  measureRedundantSystemPrompt,
+  buildSystemConsolidationPlan
 } from '../lib/core/distill-projection.js';
+import { apply as applyOswyn, executeTurnDistillNow } from '../lib/index.js';
 
 const pairs = () => ([
   { seq: 0, type: 'system/message', message: { role: 'system', content: 'sys' } },
@@ -587,4 +590,499 @@ test('distill [18]: ANY turn without a final assistant answer (earlier, interrup
     { forceCacheExpired: true }
   );
   assert.ok(projected.some((m) => m.role === 'tool' && m.toolCallId === 'c1'), 'projectDistilledHistory must preserve tool work of turns without a final answer');
+});
+
+test('distill [19]: fully superseded or empty mid-turn system/message nodes are folded into the turn checkpoint without fragmenting the turn', async () => {
+  const { buildTurnDistillCheckpoints, findSupersededMidTurnSystemSeqs } = await import('../lib/core/distill-projection.js');
+  const { MockSession } = await import('./fixtures/mock-session.js');
+  const { collectSurfaceMessages, appendCheckpointReplace } = await import('../lib/session/surface.js');
+
+  const session = new MockSession([]);
+  // Node 0: preamble system prompt (must never be superseded/shadowed)
+  session.seed('system/message', {
+    message: {
+      role: 'system',
+      content: [
+        { type: 'text', text: 'The following instructions apply only while plan mode is active.' },
+        { type: 'text', text: '## Writing code for run_code (v0)' }
+      ]
+    }
+  }, { surfaceOp: 'append' });
+
+  // Turn 1: contains a mid-turn system replacement for tools:sdk + an empty mid-turn system node
+  session.seed('user/message', { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'turn 1' }] }, { surfaceOp: 'append' });
+  session.seed('assistant/message', {
+    message: { role: 'assistant', content: [{ type: 'reasoning', text: 'R'.repeat(1500) }, { type: 'text', text: 'step 1' }] }
+  }, { surfaceOp: 'append' });
+  const oldToolsSdk = session.seed('system/message', {
+    message: {
+      role: 'system',
+      content: [
+        { type: 'text', text: 'The following replaces the earlier instructions from tools:sdk.' },
+        { type: 'text', text: '## Writing code for run_code (v1) ' + 'X'.repeat(3000) }
+      ]
+    }
+  }, { surfaceOp: 'append' });
+  const emptyMidSys = session.seed('system/message', {
+    message: { role: 'system', content: [] }
+  }, { surfaceOp: 'append' });
+  session.seed('assistant/message', {
+    message: { role: 'assistant', content: [{ type: 'reasoning', text: 'R'.repeat(1500) }, { type: 'text', text: 'Turn 1 final answer.' }] }
+  }, { surfaceOp: 'append' });
+
+  // Turn 2: supersedes tools:sdk with v2, and also adds a standalone Plan mode notice
+  session.seed('user/message', { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'turn 2' }] }, { surfaceOp: 'append' });
+  const newToolsSdk = session.seed('system/message', {
+    message: {
+      role: 'system',
+      content: [
+        { type: 'text', text: 'The following replaces the earlier instructions from tools:sdk.' },
+        { type: 'text', text: '## Writing code for run_code (v2)' }
+      ]
+    }
+  }, { surfaceOp: 'append' });
+  const planInactive = session.seed('system/message', {
+    message: {
+      role: 'system',
+      content: [{ type: 'text', text: 'Plan mode is inactive. The plan-mode instructions no longer apply.' }]
+    }
+  }, { surfaceOp: 'append' });
+
+  const surfacePairs = collectSurfaceMessages(session);
+  const superseded = findSupersededMidTurnSystemSeqs(surfacePairs);
+  assert.equal(superseded.has(0), false, 'node 0 preamble must never be marked superseded');
+  assert.equal(superseded.has(oldToolsSdk.seq), true, 'older tools:sdk replacement must be marked superseded');
+  assert.equal(superseded.has(newToolsSdk.seq), false, 'latest tools:sdk replacement must NOT be superseded');
+  assert.equal(superseded.has(planInactive.seq), false, 'unique standalone system notice must NOT be superseded');
+
+  const cps = buildTurnDistillCheckpoints(surfacePairs);
+  assert.equal(cps.length, 1, 'Turn 1 must collapse into ONE checkpoint instead of splitting around superseded system nodes');
+  assert.equal(cps[0].round, 1);
+  assert.equal(cps[0].shadowedSeqs.includes(oldToolsSdk.seq), true, 'superseded mid-turn system/message must be absorbed');
+  assert.equal(cps[0].shadowedSeqs.includes(0), false, 'node 0 preamble must never be shadowed');
+
+  // Verify stock kernel accepts replacing the range including the superseded non-node-0 system/message
+  const res = appendCheckpointReplace(session, cps[0].startSeq, cps[0].endSeq, cps[0].text, {
+    shadowedSeqs: cps[0].shadowedSeqs
+  });
+  assert.equal(res.ok, true, 'stock kernel must accept checkpoint replace absorbing non-node-0 system/message');
+
+  // Verify idempotence on second pass
+  assert.deepEqual(buildTurnDistillCheckpoints(collectSurfaceMessages(session)), []);
+  // Verify latest tools:sdk and planInactive survive on derived surface
+  const derivedTexts = session.deriveMessages().flatMap((m) => Array.isArray(m.content) ? m.content.map((b) => b.text || '') : [String(m.content || '')]);
+  assert.ok(derivedTexts.some((t) => t.includes('run_code (v2)')), 'latest tools:sdk must remain on surface');
+  assert.ok(derivedTexts.some((t) => t.includes('Plan mode is inactive')), 'standalone system notice must remain on surface');
+  assert.equal(derivedTexts.some((t) => t.includes('run_code (v1)')), false, 'superseded tools:sdk v1 must be gone from surface');
+  assert.ok(Number.isInteger(emptyMidSys.seq));
+});
+
+test('distill [20]: partially superseded mid-turn system/message is preserved, while previously split checkpoints merge once superseded', async () => {
+  const { buildTurnDistillCheckpoints, findSupersededMidTurnSystemSeqs } = await import('../lib/core/distill-projection.js');
+
+  // Case A: seq 3 has BOTH superseded tools:sdk AND still-active Agent Teams -> must be preserved!
+  const partialPairs = [
+    { seq: 0, type: 'system/message', message: { role: 'system', content: [{ type: 'text', text: 'preamble' }] } },
+    { seq: 1, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 't1' }] } },
+    { seq: 2, type: 'assistant/message', message: { role: 'assistant', content: [{ type: 'reasoning', text: 'R'.repeat(2000) }, { type: 'text', text: 'a1' }] } },
+    {
+      seq: 3,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        content: [
+          { type: 'text', text: 'Agent Teams is available.' },
+          { type: 'text', text: 'The following replaces the earlier instructions from tools:sdk.' },
+          { type: 'text', text: 'old tools:sdk ' + 'X'.repeat(2000) }
+        ]
+      }
+    },
+    { seq: 4, type: 'assistant/message', message: { role: 'assistant', content: [{ type: 'reasoning', text: 'R'.repeat(2000) }, { type: 'text', text: 'a2' }] } },
+    { seq: 5, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 't2' }] } },
+    {
+      seq: 6,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        content: [
+          { type: 'text', text: 'The following replaces the earlier instructions from tools:sdk.' },
+          { type: 'text', text: 'new tools:sdk' }
+        ]
+      }
+    }
+  ];
+  assert.equal(findSupersededMidTurnSystemSeqs(partialPairs).has(3), false, 'partially superseded node must NOT be marked superseded');
+  const partialCps = buildTurnDistillCheckpoints(partialPairs);
+  assert.equal(partialCps.length, 2, 'must preserve partially superseded mid-turn system/message');
+  assert.equal(partialCps.some((cp) => cp.shadowedSeqs.includes(3)), false);
+
+  // Case B: Turn 1 was previously split into [checkpoint_A, sys_3, checkpoint_B]; now Turn 2 supersedes sys_3 -> merges into 1 checkpoint!
+  const splitThenSuperseded = [
+    { seq: 0, type: 'system/message', message: { role: 'system', content: [{ type: 'text', text: 'preamble' }] } },
+    { seq: 1, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 't1' }] } },
+    { seq: 2, type: 'user/message', message: { role: 'user', source: { kind: 'oswyn-compaction' }, content: [{ type: 'text', text: '[oswyn 轮次蒸馏 · 第 1 轮]\npart 1' }] } },
+    {
+      seq: 3,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        content: [
+          { type: 'text', text: 'The following replaces the earlier instructions from skill-control:filtered.' },
+          { type: 'text', text: 'old skills ' + 'S'.repeat(500) }
+        ]
+      }
+    },
+    { seq: 4, type: 'user/message', message: { role: 'user', source: { kind: 'oswyn-compaction' }, content: [{ type: 'text', text: '[oswyn 轮次蒸馏 · 第 1 轮]\nfinal answer' }] } },
+    { seq: 5, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 't2' }] } },
+    {
+      seq: 6,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        content: [
+          { type: 'text', text: 'The following replaces the earlier instructions from skill-control:filtered.' },
+          { type: 'text', text: 'new skills' }
+        ]
+      }
+    }
+  ];
+  const mergedCps = buildTurnDistillCheckpoints(splitThenSuperseded);
+  assert.equal(mergedCps.length, 1, 'previously split checkpoints + newly superseded system node must merge into 1 checkpoint');
+  assert.deepEqual(mergedCps[0].shadowedSeqs, [2, 3, 4]);
+  assert.equal(mergedCps[0].text, '[oswyn 轮次蒸馏 · 第 1 轮]\nfinal answer');
+});
+
+test('measureRedundantSystemPrompt ignores empty system nodes and counts stacked mid-turn system tokens', () => {
+  const single = measureRedundantSystemPrompt([
+    { seq: 0, type: 'system/message', message: { role: 'system', content: [{ type: 'text', text: 'A'.repeat(29000) }] } },
+    { seq: 1, type: 'system/message', message: { role: 'system', content: [] } }
+  ]);
+  assert.equal(single.count, 1);
+  assert.equal(single.extraTokens, 0);
+
+  const stacked = measureRedundantSystemPrompt([
+    { seq: 0, type: 'system/message', message: { role: 'system', content: [{ type: 'text', text: 'A'.repeat(29000) }] } },
+    { seq: 5, type: 'system/message', message: { role: 'system', content: [{ type: 'text', text: 'B'.repeat(29000) }] } },
+    { seq: 9, type: 'system/message', message: { role: 'system', content: [{ type: 'text', text: 'C'.repeat(29000) }] } }
+  ]);
+  assert.equal(stacked.count, 3);
+  assert.equal(stacked.headChars, 29000);
+  assert.equal(stacked.extraChars, 58000);
+  assert.equal(stacked.extraTokens, 20000);
+});
+
+test('agent/pre-step sets startsRequestSeries: true to consolidate bloated stacked system messages, and omits it when only 1 system node exists', async () => {
+  let preStepHandler = null;
+  const ctx = {
+    on(ev, fn) { if (ev === 'agent/pre-step') preStepHandler = fn; return () => {}; },
+    effect(fn) { return fn?.(); },
+    systemPrompt: { section() { return () => {}; } },
+    sessions: { registerMessageProjection() { return () => {}; } },
+    tools: { register() { return () => {}; } },
+    commands: { register() { return () => {}; } },
+    logger: { info() {}, warn() {}, debug() {} }
+  };
+  applyOswyn(ctx, { enabled: true, postCacheDistillEnabled: true, adaptiveNudgeEnabled: false, nudgeEnabled: false });
+  assert.ok(preStepHandler, 'registered agent/pre-step');
+
+  // 1) Bloated stacked system messages (extraTokens >= 8000) -> startsRequestSeries: true
+  const bloatedEvents = [
+    { seq: 0, type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: 'H'.repeat(30000) }] } } },
+    { seq: 1, type: 'user/message', data: { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } } },
+    { seq: 2, type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: 'S'.repeat(30000) }] } } }
+  ];
+  const bloatedSession = {
+    id: 's_sys_consolidate_bloated',
+    turn: 2,
+    surface: { nodes: [0, 1, 2] },
+    eventAt(seq) { return bloatedEvents.find((e) => e.seq === seq); },
+    snapshotEvents() { return bloatedEvents; },
+    deriveMessages() { return bloatedEvents.map((e) => e.data.message); },
+    append() {}
+  };
+  const res1 = await preStepHandler(
+    { agent: { session: bloatedSession }, turn: 2, step: 1 },
+    async () => ({ kind: 'continue', messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'next' }] }] })
+  );
+  assert.equal(res1.startsRequestSeries, true, 'requests native kernel consolidation when redundant system tokens >= 8K');
+
+  // 2) Single system message -> does NOT set startsRequestSeries (protects KV cache)
+  const cleanEvents = [
+    { seq: 0, type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: 'H'.repeat(30000) }] } } },
+    { seq: 1, type: 'user/message', data: { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } } }
+  ];
+  const cleanSession = {
+    id: 's_sys_consolidate_clean',
+    turn: 2,
+    surface: { nodes: [0, 1] },
+    eventAt(seq) { return cleanEvents.find((e) => e.seq === seq); },
+    snapshotEvents() { return cleanEvents; },
+    deriveMessages() { return cleanEvents.map((e) => e.data.message); },
+    append() {}
+  };
+  const res2 = await preStepHandler(
+    { agent: { session: cleanSession }, turn: 2, step: 1 },
+    async () => ({ kind: 'continue', messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'next' }] }] })
+  );
+  assert.equal(res2.startsRequestSeries, undefined, 'does not reset series when only one system message exists');
+});
+
+test('buildSystemConsolidationPlan merges stacked section-based system prompts and deduplicates repeated sections', () => {
+  const pairs = [
+    {
+      seq: 10,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        source: {
+          kind: 'system-prompt',
+          reset: true,
+          sections: [
+            { name: 'core:base', order: 100, state: 'active', contentIndex: 0 },
+            { name: 'tools:sdk', order: 200, state: 'active', contentIndex: 1 },
+            { name: 'old:removed', order: 300, state: 'active', contentIndex: 2 }
+          ]
+        },
+        content: [
+          { type: 'text', text: 'BASE_PROMPT' },
+          { type: 'text', text: 'SDK_V1_' + 'x'.repeat(30000) },
+          { type: 'text', text: 'TO_BE_REMOVED' }
+        ]
+      }
+    },
+    {
+      seq: 20,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        source: {
+          kind: 'system-prompt',
+          sections: [
+            { name: 'tools:sdk', order: 200, state: 'active', contentIndex: 1, noticeIndex: [0] },
+            { name: 'old:removed', order: 300, state: 'removed' },
+            { name: 'oswyn:protocol', order: 2500, state: 'active', contentIndex: 2 }
+          ]
+        },
+        content: [
+          { type: 'text', text: 'The following replaces the earlier instructions from tools:sdk.' },
+          { type: 'text', text: 'SDK_V2_' + 'y'.repeat(30000) },
+          { type: 'text', text: 'OSWYN_PROTO' }
+        ]
+      }
+    },
+    {
+      seq: 30,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        source: {
+          kind: 'system-prompt',
+          sections: [
+            { name: 'tools:sdk', order: 200, state: 'active', contentIndex: 1, noticeIndex: [0] }
+          ]
+        },
+        content: [
+          { type: 'text', text: 'The following replaces the earlier instructions from tools:sdk.' },
+          { type: 'text', text: 'SDK_V3_' + 'z'.repeat(30000) }
+        ]
+      }
+    }
+  ];
+
+  const plan = buildSystemConsolidationPlan(pairs);
+  assert.ok(plan, 'produces consolidation plan');
+  assert.equal(plan.headSeq, 10);
+  assert.deepEqual(plan.emptySeqs, [20, 30]);
+  assert.equal(plan.mergedMessage.source.kind, 'system-prompt');
+  assert.equal(plan.mergedMessage.source.reset, true);
+  assert.deepEqual(
+    plan.mergedMessage.source.sections.map((s) => s.name),
+    ['core:base', 'tools:sdk', 'oswyn:protocol']
+  );
+  assert.equal(plan.mergedMessage.content.length, 3);
+  assert.equal(plan.mergedMessage.content[0].text, 'BASE_PROMPT');
+  assert.ok(plan.mergedMessage.content[1].text.startsWith('SDK_V3_'), 'keeps latest version of tools:sdk');
+  assert.equal(plan.mergedMessage.content[2].text, 'OSWYN_PROTO');
+  assert.ok(plan.savedTokens > 15000, 'reclaims duplicated tools:sdk tokens');
+});
+
+test('agent/pre-step and executeTurnDistillNow consolidate stacked system/message nodes in-place', async () => {
+  let preStepHandler = null;
+  const ctx = {
+    on(ev, fn) { if (ev === 'agent/pre-step') preStepHandler = fn; return () => {}; },
+    effect(fn) { return fn?.(); },
+    systemPrompt: { section() { return () => {}; } },
+    sessions: { registerMessageProjection() { return () => {}; } },
+    tools: { register() { return () => {}; } },
+    commands: { register() { return () => {}; } },
+    logger: { info() {}, warn() {}, debug() {} }
+  };
+  applyOswyn(ctx, { enabled: true, postCacheDistillEnabled: true, adaptiveNudgeEnabled: false, nudgeEnabled: false });
+
+  const makeSession = (id) => {
+    const events = [
+      {
+        seq: 0,
+        type: 'system/message',
+        data: {
+          message: {
+            role: 'system',
+            source: { kind: 'system-prompt', reset: true, sections: [{ name: 'tools:sdk', order: 200, state: 'active', contentIndex: 0 }] },
+            content: [{ type: 'text', text: 'SDK_OLD_' + 'a'.repeat(30000) }]
+          }
+        }
+      },
+      {
+        seq: 1,
+        type: 'user/message',
+        data: { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } }
+      },
+      {
+        seq: 2,
+        type: 'system/message',
+        data: {
+          message: {
+            role: 'system',
+            source: { kind: 'system-prompt', sections: [{ name: 'tools:sdk', order: 200, state: 'active', contentIndex: 0 }] },
+            content: [{ type: 'text', text: 'SDK_NEW_' + 'b'.repeat(30000) }]
+          }
+        }
+      }
+    ];
+    const nodes = [0, 1, 2];
+    return {
+      id,
+      turn: 2,
+      step: 1,
+      surface: { nodes },
+      eventAt(seq) { return events.find((e) => e.seq === seq); },
+      snapshotEvents() { return events; },
+      deriveMessages() { return nodes.map((s) => events.find((e) => e.seq === s)?.data?.message).filter(Boolean); },
+      append(type, data, opts = {}) {
+        const seq = events.length;
+        const ev = { seq, type, data, ...opts };
+        events.push(ev);
+        if (opts.surfaceOp?.op === 'replace') {
+          const idx = nodes.indexOf(opts.surfaceOp.startSeq);
+          if (idx >= 0) nodes.splice(idx, 1, seq);
+        } else {
+          nodes.push(seq);
+        }
+        return ev;
+      }
+    };
+  };
+
+  // 1) agent/pre-step consolidates in-place when extraTokens >= 8000
+  const s1 = makeSession('s_sys_inplace_prestep');
+  await preStepHandler(
+    { agent: { session: s1 }, turn: 2, step: 1 },
+    async () => ({ kind: 'continue', messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'next' }] }] })
+  );
+  const sysEvents1 = s1.snapshotEvents().filter((e) => e.type === 'system/message' && e.surfaceOp?.op === 'replace');
+  assert.equal(sysEvents1.length, 2, 'rewrote head system node and emptied trailing system node');
+  for (const ev of sysEvents1) {
+    assert.equal(typeof ev.data?.message?.id, 'string', 'format v4 requires non-empty string id on system/message');
+    assert.ok(ev.data.message.id.trim().length > 0, 'format v4 system/message id must be non-empty');
+  }
+  const afterMsgs1 = s1.deriveMessages().filter((m) => m.role === 'system' && m.content.length > 0);
+  assert.equal(afterMsgs1.length, 1, 'only 1 non-empty system message remains on surface');
+  assert.ok(afterMsgs1[0].content[0].text.startsWith('SDK_NEW_'), 'head node holds latest section content');
+
+  // 2) executeTurnDistillNow (/oswyn-distill) also consolidates stacked system nodes even when 0 turn checkpoints are pending
+  const s2 = makeSession('s_sys_inplace_manual');
+  const manualRes = executeTurnDistillNow(s2, {}, { manual: true, includeLastTurn: true });
+  assert.equal(manualRes.ok, true);
+  assert.equal(manualRes.applied, true);
+  assert.equal(manualRes.systemConsolidated, true);
+  assert.ok(manualRes.surplusTokens > 8000, 'reports saved system tokens');
+  const afterMsgs2 = s2.deriveMessages().filter((m) => m.role === 'system' && m.content.length > 0);
+  assert.equal(afterMsgs2.length, 1);
+  assert.ok(afterMsgs2[0].content[0].text.startsWith('SDK_NEW_'));
+});
+
+test('organic user turn with a mid-turn tool-jobs notice is NOT skipped as background_job_update on turn close', async () => {
+  let preStepHandler = null;
+  let turnStoppingHandler = null;
+  const ctx = {
+    on(ev, fn) {
+      if (ev === 'agent/pre-step') preStepHandler = fn;
+      if (ev === 'agent/turn-stopping') turnStoppingHandler = fn;
+      return () => {};
+    },
+    effect(fn) { return fn?.(); },
+    systemPrompt: { section() { return () => {}; } },
+    sessions: { registerMessageProjection() { return () => {}; } },
+    tools: { register() { return () => {}; } },
+    commands: { register() { return () => {}; } },
+    logger: { info() {}, warn() {}, debug() {} }
+  };
+  applyOswyn(ctx, {
+    enabled: true,
+    postCacheDistillEnabled: true,
+    triggerVolumeEnabled: true,
+    triggerVolumeTokens: 1000,
+    triggerFloorTokens: 500,
+    adaptiveNudgeEnabled: false,
+    nudgeEnabled: false
+  });
+  assert.ok(preStepHandler && turnStoppingHandler);
+
+  const events = [
+    { seq: 0, type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } } }
+  ];
+  const nodes = [0];
+  const session = {
+    id: 's_organic_mid_bg_job',
+    turn: 1,
+    step: 1,
+    surface: { nodes },
+    eventAt(seq) { return events.find((e) => e.seq === seq); },
+    snapshotEvents() { return events; },
+    deriveMessages() { return nodes.map((s) => events.find((e) => e.seq === s)?.data?.message).filter(Boolean); },
+    append(type, data, opts = {}) {
+      const seq = events.length;
+      const ev = { seq, type, data, ...opts };
+      events.push(ev);
+      if (opts.surfaceOp?.op === 'replace') {
+        const sIdx = nodes.indexOf(opts.surfaceOp.startSeq);
+        const eIdx = nodes.indexOf(opts.surfaceOp.endSeq);
+        if (sIdx >= 0 && eIdx >= sIdx) nodes.splice(sIdx, eIdx - sIdx + 1, seq);
+      } else {
+        nodes.push(seq);
+      }
+      return ev;
+    }
+  };
+
+  // Step 1 of Turn 1: organic user prompt
+  const userMsg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'fix issue #2' }] };
+  await preStepHandler(
+    { agent: { session }, turn: 1, step: 1 },
+    async () => ({ kind: 'continue', messages: [userMsg] })
+  );
+  session.append('user/message', { turn: 1, step: 1, message: userMsg });
+  session.append('assistant/message', {
+    turn: 1,
+    step: 1,
+    message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'T'.repeat(30000) }, { type: 'text', text: 'running bash' }] }
+  });
+
+  // Step 2 of Turn 1: mid-turn background bash completion notice
+  const bgNotice = { role: 'user', source: { kind: 'tool-jobs', form: 'notice' }, content: [{ type: 'text', text: 'background job bash-1 exited 0' }] };
+  await preStepHandler(
+    { agent: { session }, turn: 1, step: 2 },
+    async () => ({ kind: 'continue', messages: [bgNotice] })
+  );
+  session.append('user/message', { turn: 1, step: 2, message: bgNotice });
+  session.append('assistant/message', {
+    turn: 1,
+    step: 2,
+    message: { role: 'assistant', content: [{ type: 'text', text: 'All done and verified.' }] }
+  });
+
+  // Turn 1 closes cleanly -> must distill (NOT skipped as background_job_update)
+  await turnStoppingHandler.call({ session }, { turn: 1 });
+  const compactions = events.filter((e) => e.type === 'user/message' && (e.data?.source?.kind === 'oswyn-compaction' || e.data?.message?.source?.kind === 'oswyn-compaction'));
+  assert.equal(compactions.length, 1, 'organic turn with mid-turn tool-jobs notice must still distill on turn close');
 });

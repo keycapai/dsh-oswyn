@@ -919,6 +919,31 @@ test('Client DOM: leading fence wrapped in a seat element BEFORE answer prose NE
   assert.equal(tailSeat.querySelectorAll('.dsh-oswyn-fold-chip').length, 1, 'chip sits at the trailing reply-summary');
 });
 
+test('Client DOM: reply-summary fence with stray </reply-summary> closing tag still folds into a chip', async () => {
+  const doc = makeDoc();
+  const mod = loadClient(doc);
+  const turn = new El('div'); turn.setAttribute('data-chat-turn', '1');
+  const prose = new El('p'); prose._text = 'issue #1 已回帖，说明了根因和升级方式。';
+  turn.appendChild(prose);
+  const wrap = new El('div'); wrap._cls.add('md-code-block');
+  const banner = new El('div'); banner.setAttribute('data-code-block-banner', 'true');
+  const info = new El('div'); info._cls.add('infostring'); info._text = '代码块'; banner.appendChild(info);
+  wrap.appendChild(banner);
+  const pre = new El('pre');
+  const code = new El('code');
+  code._text = '- 崩溃：DSH Inspector 枚举导致重启。\n- v1.0.9：commit 00a7739 / npm latest 1.0.9。\n</reply-summary>';
+  pre.appendChild(code); wrap.appendChild(pre);
+  turn.appendChild(wrap);
+  doc.body.appendChild(turn);
+
+  const ctx = { effect(fn) { return fn(); }, get() {}, on() {}, logger: { info() {}, warn() {}, debug() {} } };
+  mod.apply(ctx);
+  await new Promise((r) => setTimeout(r, 600));
+
+  assert.equal(doc.querySelectorAll('.dsh-oswyn-fold-chip').length, 1, 'mixed fence + </reply-summary> folds into chip');
+  assert.equal(wrap.style.display, 'none', 'raw fence hidden');
+});
+
 test('Client DOM: streaming prose arriving after an early fence removes any premature chip before the answer', async () => {
   const doc = makeDoc();
   const mod = loadClient(doc);
@@ -1047,4 +1072,301 @@ test('Client DOM: v2.4 turn-level deep distillation renders a per-turn 已轮次
   assert.ok(!/轮次蒸馏/.test(turnPill.textContent), 'branch-side turn pill omits 轮次蒸馏 wording');
   assert.match(turnPill.textContent, /−90%/);
 });
+
+test('Client DOM: new-version frontend compatibility — data-disclosure-header + dynamic stat-dialog hash + semantic fallback classes', async () => {
+  const doc = makeDoc();
+  // Simulate new DSH frontend stat-dialog.module.css with updated CSS-module hash (-Fl-UW_*).
+  const hostStyle = new El('style');
+  hostStyle.setAttribute('data-plugin-css', '@deepseek-ai/dsh-client-ui-chat/stat-dialog.module.css');
+  hostStyle._text = '.-Fl-UW_panel{position:fixed}.-Fl-UW_title{display:flex}.-Fl-UW_titleLabel{display:inline-flex}.-Fl-UW_titleRule{border-top:0.5px solid}.-Fl-UW_titleValue{font-variant-numeric:tabular-nums}.-Fl-UW_details{display:grid}';
+  doc.body.appendChild(hostStyle);
+
+  const mod = loadClient(doc);
+  const row = new El('div');
+  row.setAttribute('data-tool', 'bash');
+  row.setAttribute('data-state', 'done');
+  const hdr = new El('div');
+  hdr.setAttribute('data-disclosure-header', 'true');
+  const title = new El('span'); title._text = 'bash command';
+  hdr.appendChild(title);
+  row.appendChild(hdr);
+  const out = new El('span');
+  out._text = '[oswyn-meta: before=4000 after=400 keep=0 mode=replace seq=9]';
+  row.appendChild(out);
+  doc.body.appendChild(row);
+
+  const ctx = { effect(fn) { return fn(); }, get() {}, on() {}, logger: { info() {}, warn() {}, debug() {} } };
+  mod.apply(ctx);
+  await new Promise((r) => setTimeout(r, 500));
+
+  const badge = hdr.querySelector('.dsh-oswyn-inline-badge');
+  assert.ok(badge, 'badge attaches inside new-version [data-disclosure-header]');
+  assert.match(badge.textContent, /4\.0K→400 -90%/);
+
+  const panel = badge.querySelector('.dsh-oswyn-inline-panel');
+  assert.ok(panel, 'detail panel exists');
+  assert.ok(panel.classList.contains('-Fl-UW_panel'), 'dynamically picks up live host stat-dialog panel hash');
+  assert.ok(panel.classList.contains('dsh-oswyn-stat-panel'), 'always includes semantic fallback class');
+  assert.ok(!panel.classList.contains('mR10tW_panel'), 'must not hardcode dead mR10tW hash');
+});
+
+test('Client DOM: new-version frontend compatibility — composer stat chip attaches in Compact PlainPill mode (span without button)', async () => {
+  const doc = makeDoc();
+  const ledger = {
+    ok: true,
+    config: { hideReplySummaryInUi: true, contextRatioBadge: true },
+    globalStats: { totalTokensSaved: 1200, totalTruncations: 1, totalReplacements: 0, totalDiscards: 0, totalPruneCalls: 0, totalReplySummaries: 0, avgSavingsRate: 75 },
+    sessions: [{
+      sessionId: 's_compact',
+      avgSavingsRate: 75,
+      totalTokensSaved: 1200,
+      history: [{ turn: 1, mode: 'truncate', before: 4000, after: 1000, trigger: 'agent' }]
+    }]
+  };
+  const mod = loadClient(doc, ledger);
+  const marker = new El('div'); marker.setAttribute('data-conversation-session', 's_compact'); doc.body.appendChild(marker);
+
+  // New-version Compact mode PlainPill: span[data-composer-stat] > span.pill > span.label (no <button>).
+  const dock = new El('div'); dock.setAttribute('data-composer-dock', 'true');
+  const hostStat = new El('span');
+  hostStat.setAttribute('data-composer-stat', 'activity');
+  hostStat.className = 'OpZ85W_anchor';
+  const plainPill = new El('span');
+  plainPill.className = 'OpZ85W_pill';
+  const plainLabel = new El('span');
+  plainLabel.className = 'OpZ85W_label';
+  plainLabel._text = '42 tok/s';
+  plainPill.appendChild(plainLabel);
+  hostStat.appendChild(plainPill);
+  dock.appendChild(hostStat);
+  doc.body.appendChild(dock);
+
+  const ctx = { effect(fn) { return fn(); }, get() {}, on() {}, logger: { info() {}, warn() {}, debug() {} } };
+  mod.apply(ctx);
+  await new Promise((r) => setTimeout(r, 600));
+
+  const oswynStat = dock.querySelector('span[data-composer-stat="oswyn"]');
+  assert.ok(oswynStat, 'composer stat chip renders next to Compact PlainPill host stat');
+  assert.match(oswynStat.textContent, /−75%/);
+});
+
+test('Client DOM: new-version frontend compatibility — data-turn-tail + data-clock=end anchors per-turn markers without branch button or usage text', async () => {
+  const doc = makeDoc();
+  const ledger = {
+    ok: true,
+    config: { hideReplySummaryInUi: true, foldReplySummary: true, perTurnStats: true },
+    globalStats: { totalTokensSaved: 500, totalTruncations: 1, totalReplacements: 0, totalDiscards: 0, totalPruneCalls: 0, totalReplySummaries: 1 },
+    sessions: [{
+      sessionId: 's_tail_v2',
+      history: [
+        { turn: 2, mode: 'truncate', before: 2000, after: 400, trigger: 'agent' },
+        { turn: 2, mode: 'reply', before: 1500, after: 300, summary: '- compact memo' }
+      ]
+    }]
+  };
+  const mod = loadClient(doc, ledger);
+  const marker = new El('div'); marker.setAttribute('data-conversation-session', 's_tail_v2'); doc.body.appendChild(marker);
+
+  // New-version TurnTailNodeView in Compact mode with fork disabled:
+  // div[data-turn-tail="2"] > div[data-clock="end"] (copy button only, no branch, no usage).
+  const turnTail = new El('div');
+  turnTail.setAttribute('data-turn-tail', '2');
+  const actions = new El('div');
+  actions.setAttribute('data-clock', 'end');
+  const copyBtn = new El('button');
+  copyBtn.setAttribute('aria-label', '复制');
+  actions.appendChild(copyBtn);
+  turnTail.appendChild(actions);
+  doc.body.appendChild(turnTail);
+
+  const ctx = { effect(fn) { return fn(); }, get() {}, on() {}, logger: { info() {}, warn() {}, debug() {} } };
+  mod.apply(ctx);
+  await new Promise((r) => setTimeout(r, 600));
+
+  const pill = actions.querySelector('[data-oswyn-turn-tail]');
+  assert.ok(pill, 'per-turn compression pill anchors inside new-version [data-turn-tail] [data-clock="end"]');
+  assert.match(pill.textContent, /−80%/);
+  const replyChip = turnTail.querySelector('[data-oswyn-reply-fallback-wrap]');
+  assert.ok(replyChip, 'reply fallback chip attaches above [data-clock="end"] actions row');
+});
+
+test('Client DOM: new-version collapsible PTC wrapper card shows badge on outer header when COLLAPSED and stays there (left-aligned after title) when EXPANDED', async () => {
+  const doc = makeDoc();
+  const ledger = {
+    ok: true,
+    config: { hideReplySummaryInUi: true },
+    sessions: [{
+      sessionId: 's_ptc_wrap',
+      history: [
+        { seq: 15, mode: 'replace', toolName: 'run_code', callId: 'call_ptc_wrap', before: 1000, after: 350, trigger: 'agent', summary: '- recall ok' }
+      ],
+      liveTools: [
+        { callId: 'call_ptc_wrap', toolName: 'run_code', before: 1000, after: 350, compressed: true }
+      ]
+    }]
+  };
+  const mod = loadClient(doc, ledger);
+
+  const group = new El('div'); group.setAttribute('data-step-process', 'true');
+  const groupHeader = new El('button'); groupHeader.setAttribute('data-process-activity', 'code'); groupHeader._text = '已调用工具并运行了代码';
+  group.appendChild(groupHeader);
+  const pbody = new El('div'); pbody.setAttribute('data-step-process-body', 'true'); group.appendChild(pbody);
+
+  // Collapsed PTC wrapper card: outer header is mounted, inner #源代码 div[data-tool] is NOT mounted yet.
+  const ptcWrap = new El('div'); ptcWrap.setAttribute('data-chat-call-id', 'call_ptc_wrap');
+  const outerHdr = new El('button'); outerHdr.setAttribute('aria-expanded', 'false');
+  const outerTitle = new El('span'); outerTitle._text = '工具调用 ×2 · 验证完整输出可通过 recall 召回';
+  outerHdr.appendChild(outerTitle);
+  ptcWrap.appendChild(outerHdr);
+  pbody.appendChild(ptcWrap);
+  doc.body.appendChild(group);
+
+  const ctx = { effect(fn) { return fn(); }, get() {}, on() {}, logger: { info() {}, warn() {}, debug() {} } };
+  mod.apply(ctx);
+  await new Promise((r) => setTimeout(r, 600));
+
+  // 1) Collapsed state: badge MUST be visible on the outer header AND left-aligned after text (data-dsh-oswyn-has-badge=true).
+  const collapsedBadges = findAll(outerHdr, BADGE);
+  assert.equal(collapsedBadges.length, 1, 'badge visible on outer PTC header even when collapsed');
+  assert.match(collapsedBadges[0].textContent, /1\.0K→350 -65%/);
+  assert.equal(outerHdr.getAttribute('data-dsh-oswyn-has-badge'), 'true', 'header marked for non-right-aligned inline placement');
+
+  // Group header hint MUST also be visible while the PTC card is collapsed.
+  const collapsedHint = groupHeader.querySelector('.dsh-oswyn-group-hint');
+  assert.ok(collapsedHint, 'group header hint visible even when PTC card is collapsed');
+  assert.match(collapsedHint.textContent, /1,000→350 字符 -65%/);
+
+  // 2) Expanded state: inner #源代码 div[data-tool="run_code"] mounts inside ptcWrap (sharing call_ptc_wrap).
+  outerHdr.setAttribute('aria-expanded', 'true');
+  const srcRow = new El('div'); srcRow.setAttribute('data-tool', 'run_code'); srcRow.setAttribute('data-state', 'done');
+  const srcHdr = new El('div'); srcHdr.setAttribute('data-disclosure-row', 'true');
+  const srcTitle = new El('span'); srcTitle._text = '# 源代码'; srcHdr.appendChild(srcTitle);
+  srcRow.appendChild(srcHdr);
+  ptcWrap.appendChild(srcRow);
+
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(findAll(outerHdr, BADGE).length, 1, 'badge stays on outer PTC header when expanded');
+  assert.equal(findAll(srcHdr, BADGE).length, 0, 'inner #源代码 row must NOT receive a duplicate badge');
+});
+
+test('Client DOM: bottom composer stat detail dialog shows only 额外输出时间 (Turbo timing rows hidden)', async () => {
+  const doc = makeDoc();
+  const ledger = {
+    ok: true,
+    config: { hideReplySummaryInUi: true, contextRatioBadge: true, contextRatioDetail: true },
+    globalStats: {
+      totalTokensSaved: 2000,
+      totalTruncations: 2,
+      totalReplacements: 1,
+      totalDiscards: 0,
+      totalPruneCalls: 0,
+      totalReplySummaries: 0,
+      avgSavingsRate: 78,
+      timing: { extraOutputMs: 1850, extraOutputSteps: 4, turboSavedMs: 900, turboWaitMs: 250, netExtraMs: 950 }
+    },
+    sessions: [{
+      sessionId: 's_timing_pop',
+      avgSavingsRate: 78,
+      totalTokensSaved: 2000,
+      totalNetTokensSaved: 1700,
+      history: [{ turn: 1, mode: 'truncate', before: 5000, after: 1100, trigger: 'agent' }],
+      timing: {
+        extraOutputMs: 1850,
+        extraOutputSteps: 4,
+        turboSavedMs: 900,
+        turboWaitMs: 250,
+        netExtraMs: 950,
+        stepsCallFirst: 3,
+        stepsSummaryFirst: 1,
+        thinkingFallbacks: 1,
+        summaryCompletedBeforeTool: 2,
+        summaryCompletedAfterTool: 1
+      }
+    }]
+  };
+  const mod = loadClient(doc, ledger);
+  const marker = new El('div'); marker.setAttribute('data-conversation-session', 's_timing_pop'); doc.body.appendChild(marker);
+
+  const dock = new El('div'); dock.setAttribute('data-composer-dock', 'true');
+  const hostStat = new El('span'); hostStat.setAttribute('data-composer-stat', 'usage');
+  const hostBtn = new El('button'); hostBtn.setAttribute('aria-haspopup', 'dialog');
+  const hostLbl = new El('span'); hostLbl._text = '12K';
+  hostBtn.appendChild(hostLbl); hostStat.appendChild(hostBtn); dock.appendChild(hostStat);
+  doc.body.appendChild(dock);
+
+  const ctx = { effect(fn) { return fn(); }, get() {}, on() {}, logger: { info() {}, warn() {}, debug() {} } };
+  mod.apply(ctx);
+  await new Promise((r) => setTimeout(r, 600));
+
+  const oswynChip = dock.querySelector('span[data-composer-stat="oswyn"]');
+  assert.ok(oswynChip, 'composer stat chip rendered');
+  const oswynBtn = oswynChip.querySelector('button');
+  assert.ok(oswynBtn, 'composer stat button rendered');
+  // Stub getBoundingClientRect for popover positioning
+  oswynChip.getBoundingClientRect = () => ({ left: 100, top: 500, bottom: 520, right: 160, width: 60, height: 20 });
+  (oswynBtn._listeners.click || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+
+  const dialog = doc.querySelector('[data-oswyn-detail="1"]');
+  assert.ok(dialog, 'composer detail dialog opens on click');
+  const txt = dialog.textContent;
+  assert.match(txt, /额外输出时间/, 'shows 额外输出时间');
+  assert.match(txt, /1\.9s（4 步）/, 'formats extraOutputMs and step count');
+  assert.ok(!/Turbo 节约时间/.test(txt), 'hides Turbo 节约时间');
+  assert.ok(!/Turbo 等待时间/.test(txt), 'hides Turbo 等待时间');
+  assert.ok(!/净额外耗时/.test(txt), 'hides 净额外耗时');
+});
+
+test('Client DOM: composer stat popover stays anchored above trigger, falls back from zero-rect anchor, and toggles closed', async () => {
+  const doc = makeDoc();
+  const ledger = {
+    ok: true,
+    config: { hideReplySummaryInUi: true, contextRatioBadge: true, contextRatioDetail: true },
+    globalStats: { totalTokensSaved: 5000, totalTruncations: 4, avgSavingsRate: 80 },
+    sessions: [{
+      sessionId: 's_pos_fix',
+      avgSavingsRate: 80,
+      totalTokensSaved: 5000,
+      totalNetTokensSaved: 4500,
+      history: [{ turn: 1, mode: 'truncate', before: 8000, after: 1600, trigger: 'agent' }],
+      timing: { extraOutputMs: 1200, extraOutputSteps: 2 }
+    }]
+  };
+  const mod = loadClient(doc, ledger);
+  const marker = new El('div'); marker.setAttribute('data-conversation-session', 's_pos_fix'); doc.body.appendChild(marker);
+
+  const dock = new El('div'); dock.setAttribute('data-composer-dock', 'true');
+  const hostStat = new El('span'); hostStat.setAttribute('data-composer-stat', 'usage');
+  hostStat.getBoundingClientRect = () => ({ left: 220, top: 680, bottom: 700, right: 300, width: 80, height: 20 });
+  const hostBtn = new El('button'); hostBtn.setAttribute('aria-haspopup', 'dialog');
+  const hostLbl = new El('span'); hostLbl._text = '12K';
+  hostBtn.appendChild(hostLbl); hostStat.appendChild(hostBtn); dock.appendChild(hostStat);
+  doc.body.appendChild(dock);
+
+  const ctx = { effect(fn) { return fn(); }, get() {}, on() {}, logger: { info() {}, warn() {}, debug() {} } };
+  mod.apply(ctx);
+  await new Promise((r) => setTimeout(r, 600));
+
+  const oswynChip = dock.querySelector('span[data-composer-stat="oswyn"]');
+  const oswynBtn = oswynChip.querySelector('button');
+  // 1) Simulate stale/zero-rect click target while hostStat has real bottom geometry.
+  oswynBtn.getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 0, right: 0, width: 0, height: 0 });
+  oswynChip.getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 0, right: 0, width: 0, height: 0 });
+  (oswynBtn._listeners.click || []).forEach((fn) => fn({ currentTarget: oswynBtn, preventDefault() {}, stopPropagation() {} }));
+
+  const dialog = doc.querySelector('[data-oswyn-detail="1"]');
+  assert.ok(dialog, 'popover opens');
+  // Should resolve from hostStat (top=680, left=220) instead of jumping to top=8px, left=8px
+  assert.equal(dialog.style.left, '220px', 'left follows resolved bottom anchor');
+  assert.equal(dialog.style.top, '472px', 'top sits directly above resolved bottom anchor (680 - 8 - 200)');
+  assert.equal(dialog.style.overflowY, 'auto', 'scrollable when tall');
+  assert.equal(dialog.style.maxHeight, '660px', 'maxHeight bounded by space above trigger (680 - 8 - 12)');
+  assert.equal(oswynBtn.getAttribute('aria-expanded'), 'true', 'sets aria-expanded=true while open');
+
+  // 2) Clicking the same composer stat button again toggles the popover closed.
+  (oswynBtn._listeners.click || []).forEach((fn) => fn({ currentTarget: oswynBtn, preventDefault() {}, stopPropagation() {} }));
+  assert.equal(doc.querySelector('[data-oswyn-detail="1"]'), null, 'second click closes popover');
+  assert.equal(oswynBtn.getAttribute('aria-expanded'), 'false', 'resets aria-expanded=false on close');
+});
+
+
 

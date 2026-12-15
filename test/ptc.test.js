@@ -170,3 +170,35 @@ test('autoCompressPtcSubcalls detects plain text exit code in subcall dispatch',
   assert.ok(applied, 'plain text exit code in subcall must be detected and discarded');
   assert.equal(applied.mode, 'discard');
 });
+
+test('autoCompressPtcSubcalls prefix-truncates oversized mixed PTC (protected read + noisy bash) above overflow threshold', () => {
+  const session = new MockSession();
+  session.id = 'test_ptc_mixed_overflow_' + Date.now();
+  session.seed('system/message', { message: { role: 'system', content: [] } }, { surfaceOp: 'append' });
+  session.seed('user/message', { role: 'user', content: [{ type: 'text', text: 'mixed overflow' }] }, { surfaceOp: 'append' });
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_mix', subCallId: 'rc_mix:1', name: 'read', isError: false, content: [{ type: 'text', text: 'export const KEY = 42;\n' }] }, {});
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_mix', subCallId: 'rc_mix:2', name: 'bash', isError: false, content: [{ type: 'text', text: 'build log\n'.repeat(2000) }] }, {});
+  const hugeLines = Array.from({ length: 260 }, (_, i) => `row_${i + 1}: ` + 'z'.repeat(70)).join('\n');
+  session.seed('tool/result', { message: { role: 'tool', source: { toolName: 'run_code', callId: 'rc_mix' }, content: [{ type: 'text', text: hugeLines }] } }, { surfaceOp: 'append' });
+
+  const applied = autoCompressPtcSubcalls(session, session.eventAt(4), { minChars: 1000, keepLines: 12, protectedOverflowChars: 16000 });
+  assert.ok(applied, 'oversized mixed PTC above overflow threshold should be prefix-truncated');
+  assert.equal(applied.mode, 'truncate', 'must use safe prefix truncation only (never replace/discard)');
+  assert.equal(applied.keepLines, 12);
+  const text = textOf(session.log[session.log.length - 1].data.message);
+  assert.ok(text.startsWith('row_1: '), 'prefix preserved from byte 0');
+  assert.match(text, /PTC 混合超长输出已自动前缀截断/);
+});
+
+test('autoCompressPtcSubcalls STILL skips oversized pure-protected PTC (read-only subcalls)', () => {
+  const session = new MockSession();
+  session.id = 'test_ptc_pure_protected_' + Date.now();
+  session.seed('system/message', { message: { role: 'system', content: [] } }, { surfaceOp: 'append' });
+  session.seed('user/message', { role: 'user', content: [{ type: 'text', text: 'pure read' }] }, { surfaceOp: 'append' });
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_pure', subCallId: 'rc_pure:1', name: 'read', isError: false, content: [{ type: 'text', text: 'code\n'.repeat(4000) }] }, {});
+  const hugeLines = Array.from({ length: 260 }, (_, i) => `src_${i + 1}: ` + 'c'.repeat(70)).join('\n');
+  session.seed('tool/result', { message: { role: 'tool', source: { toolName: 'run_code', callId: 'rc_pure' }, content: [{ type: 'text', text: hugeLines }] } }, { surfaceOp: 'append' });
+
+  const applied = autoCompressPtcSubcalls(session, session.eventAt(3), { minChars: 1000, keepLines: 12, protectedOverflowChars: 16000 });
+  assert.equal(applied, null, 'pure protected-tool PTC must never be auto-compressed');
+});

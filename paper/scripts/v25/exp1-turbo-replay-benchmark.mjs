@@ -30,6 +30,45 @@ import {
 const OUTPUT_PRICE = 0.600 / 1e6;
 const TURBO_PROMPT_OVERHEAD_TOKENS = 38; // extra system prompt tokens for Turbo protocol
 
+/**
+ * Live calibration overlay (v2.5 live re-run).
+ *
+ * Every constant below was an ASSUMPTION in the published simulation: a 60 tok/s
+ * decode rate, a 55-100 token summary budget, 1.5-22% omission rates, and 97.5%/65%
+ * prefix-retention factors. exp3 (v2) measures the same quantities on a live gateway,
+ * so each is overridable here. Defaults reproduce the published run exactly; a
+ * calibrated run passes measured values and writes to OSWYN_OUT instead.
+ */
+const num = (name, dflt) => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return dflt;
+  const v = Number(raw);
+  return Number.isFinite(v) ? v : dflt;
+};
+const CAL = {
+  decodeTokPerSec: num('OSWYN_DECODE_TPS', 60),
+  summaryTokMin: num('OSWYN_SUMMARY_TOK_MIN', 55),
+  summaryTokMax: num('OSWYN_SUMMARY_TOK_MAX', 100),
+  callTokMin: num('OSWYN_CALL_TOK_MIN', 35),
+  callTokMax: num('OSWYN_CALL_TOK_MAX', 80),
+  thinkTokMin: num('OSWYN_THINK_TOK_MIN', 280),
+  thinkTokMax: num('OSWYN_THINK_TOK_MAX', 620),
+  omitStdNonThink: num('OSWYN_OMIT_STD_NT', 0.015),
+  omitStdThink: num('OSWYN_OMIT_STD_T', 0.025),
+  omitCfNonThink: num('OSWYN_OMIT_CF_NT', 0.045),
+  omitCfThink: num('OSWYN_OMIT_CF_T', 0.220),
+  // 1.0 is the construction value: with awaitSummary=true the R_{t-1} replacement
+  // lands before the next request is built, so call-first keeps the same prefix as
+  // Standard. Set OSWYN_CF_RETENTION=0.975 only to reproduce the retired counterfactual.
+  cacheRetentionCallFirst: num('OSWYN_CF_RETENTION', 1),
+  cacheRetentionDeferred: num('OSWYN_DEFERRED_RETENTION', 0.65),
+  turboPromptOverhead: num('OSWYN_TURBO_OVERHEAD', TURBO_PROMPT_OVERHEAD_TOKENS)
+};
+const DECODE_SWEEP = (process.env.OSWYN_DECODE_SWEEP || '60,100')
+  .split(',')
+  .map((s) => Number(s.trim()))
+  .filter((n) => Number.isFinite(n) && n > 0);
+
 const WORKLOADS = [
   { id: 'fast_local', label: '快速本地工具 (150ms)', toolMs: () => 150 },
   { id: 'standard_swe', label: '常规 SWE 工具 (800ms)', toolMs: () => 800 },
@@ -103,7 +142,7 @@ function simulateSession(points, policy, workload, opts, rng, ttftFn) {
       else if (policy.turbo && isThinking) thinkingFallbackSteps += 1;
 
       // Prompt tokens for this step
-      const sysOverhead = policy.turbo ? TURBO_PROMPT_OVERHEAD_TOKENS : 0;
+      const sysOverhead = policy.turbo ? CAL.turboPromptOverhead : 0;
       const stepPromptTokens = baseHist + s * Math.round(perStepPayload * 0.25) + carriedUncompressedTokens + sysOverhead;
 
       // Cache hit semantics (LCP):
@@ -117,12 +156,14 @@ function simulateSession(points, policy, workload, opts, rng, ttftFn) {
       if (totalSteps > 1 && !stepCold) {
         if (deferredPenaltyNextStep) {
           // Prefix mutated at R_{t-2} -> LCP drops to prefix before that node (~65% retained)
-          cacheHitTokens = Math.round(Math.min(stepPromptTokens, prevPrefixTokens) * 0.65);
+          cacheHitTokens = Math.round(Math.min(stepPromptTokens, prevPrefixTokens) * CAL.cacheRetentionDeferred);
           deferredInvalidations += 1;
         } else if (useCallFirst) {
-          // Call-first slightly increases tail-boundary mutation risk when trailing summary
-          // is stripped/projected from assistant message (~97.5% prefix retention vs 100%)
-          cacheHitTokens = Math.round(Math.min(stepPromptTokens, prevPrefixTokens) * 0.975);
+          // Models a runtime that applies the summary AFTER the next request was sent
+          // (awaitSummary=false / projection strip). With awaitSummary=true the
+          // replacement lands before the send, exactly like Standard, so LCP is 100%
+          // and this factor is 1.0 by construction.
+          cacheHitTokens = Math.round(Math.min(stepPromptTokens, prevPrefixTokens) * CAL.cacheRetentionCallFirst);
         } else {
           cacheHitTokens = Math.min(stepPromptTokens, prevPrefixTokens);
         }
@@ -134,18 +175,20 @@ function simulateSession(points, policy, workload, opts, rng, ttftFn) {
       totalCachedTokens += cacheHitTokens;
 
       // Output token budget for this step
-      const thinkTokens = isThinking ? Math.round(280 + rng() * 340) : 0;
-      const callTokens = Math.round(35 + rng() * 45);
-      // Summary omission probability:
-      // - Summary-first: 1.5% (non-thinking) / 2.5% (thinking)
-      // - Call-first (non-thinking): 4.5% (small bump from trailing placement)
-      // - Call-first (thinking — Turbo-Pure): 22.0% (post-reasoning + post-tool-call EOS pull!)
-      let omitProb = isThinking ? 0.025 : 0.015;
+      const thinkTokens = isThinking
+        ? Math.round(CAL.thinkTokMin + rng() * (CAL.thinkTokMax - CAL.thinkTokMin))
+        : 0;
+      const callTokens = Math.round(CAL.callTokMin + rng() * (CAL.callTokMax - CAL.callTokMin));
+      // Summary omission probability. Defaults are the published assumptions; a
+      // calibrated run substitutes the rates measured by exp3 on the live gateway.
+      let omitProb = isThinking ? CAL.omitStdThink : CAL.omitStdNonThink;
       if (useCallFirst) {
-        omitProb = isThinking ? 0.220 : 0.045;
+        omitProb = isThinking ? CAL.omitCfThink : CAL.omitCfNonThink;
       }
       const omitted = rng() < omitProb;
-      const summaryTokens = omitted ? 0 : Math.round(55 + rng() * 45);
+      const summaryTokens = omitted
+        ? 0
+        : Math.round(CAL.summaryTokMin + rng() * (CAL.summaryTokMax - CAL.summaryTokMin));
       if (omitted) {
         summaryOmissions += 1;
         // Omitted summary leaves raw tool payload uncompressed for 1 extra step
@@ -260,7 +303,7 @@ const ttftFn = (u) => ttftCoeff.a + ttftCoeff.b * u;
 const matrix = [];
 
 // Sweep 1: 4 workloads × 4 policies (Non-Thinking, 60 tok/s & 100 tok/s)
-for (const decodeTokPerSec of [60, 100]) {
+for (const decodeTokPerSec of DECODE_SWEEP) {
   for (const wl of WORKLOADS) {
     const rows = POLICIES.map((pol) =>
       evaluateScenario(curves, pol, wl, { decodeTokPerSec, thinkingRatio: 0 }, ttftFn, 5)
@@ -282,7 +325,7 @@ for (const decodeTokPerSec of [60, 100]) {
 const prodMixed = WORKLOADS.find((w) => w.id === 'prod_mixed');
 for (const thinkingRatio of [0, 0.5, 1.0]) {
   const rows = POLICIES.map((pol) =>
-    evaluateScenario(curves, pol, prodMixed, { decodeTokPerSec: 60, thinkingRatio }, ttftFn, 5)
+    evaluateScenario(curves, pol, prodMixed, { decodeTokPerSec: CAL.decodeTokPerSec, thinkingRatio }, ttftFn, 5)
   );
   const base = rows[0];
   for (const r of rows) {
@@ -298,20 +341,31 @@ for (const thinkingRatio of [0, 0.5, 1.0]) {
 
 const outDir = path.join(process.cwd(), 'paper', 'data', 'v25');
 fs.mkdirSync(outDir, { recursive: true });
-const outFile = path.join(outDir, 'exp1-turbo-replay-benchmark.json');
+// A calibrated run must not overwrite the published baseline file: OSWYN_OUT points
+// it at a separate artefact so the simulation and its live re-run stay comparable.
+const outFile = process.env.OSWYN_OUT || path.join(outDir, 'exp1-turbo-replay-benchmark.json');
 fs.writeFileSync(outFile, JSON.stringify({
-  corpus: { sessions: curves.length, seeds: 5, ttftCoeff },
+  corpus: {
+    sessions: curves.length,
+    seeds: 5,
+    ttftCoeff,
+    calibration: {
+      ...CAL,
+      decodeSweep: DECODE_SWEEP,
+      calibrated: Boolean(process.env.OSWYN_OUT)
+    }
+  },
   matrix
 }, null, 2));
 
-console.log('=== EXP 1: NON-THINKING WORKLOAD SWEEP (60 tok/s, prod_mixed & regimes) ===');
-for (const r of matrix.filter((x) => x.sweep === 'workload_non_thinking' && x.decodeTokPerSec === 60)) {
+console.log(`=== EXP 1: NON-THINKING WORKLOAD SWEEP (${CAL.decodeTokPerSec} tok/s, prod_mixed & regimes) ===`);
+for (const r of matrix.filter((x) => x.sweep === 'workload_non_thinking' && x.decodeTokPerSec === DECODE_SWEEP[0])) {
   console.log(
     `${r.workload.padEnd(13)} | ${r.policy.padEnd(16)} | task=${r.avgTaskSec}s (${r.timeDeltaPct >= 0 ? '+' : ''}${r.timeDeltaPct}%) | uncached=${r.uncachedMTokPerReplay}M (${r.uncachedDeltaPct >= 0 ? '+' : ''}${r.uncachedDeltaPct}%) | hit=${r.cacheHitRatePct}% (${r.cacheHitDeltaPp >= 0 ? '+' : ''}${r.cacheHitDeltaPp}pp) | usd=$${r.usdPerReplay} (${r.usdDeltaPct >= 0 ? '+' : ''}${r.usdDeltaPct}%)`
   );
 }
 
-console.log('\n=== EXP 1: THINKING RATIO SWEEP (60 tok/s, prod_mixed) ===');
+console.log(`\n=== EXP 1: THINKING RATIO SWEEP (${CAL.decodeTokPerSec} tok/s, prod_mixed) ===`);
 for (const r of matrix.filter((x) => x.sweep === 'thinking_ratio')) {
   console.log(
     `think=${String(r.thinkingRatio * 100).padStart(3)}% | ${r.policy.padEnd(16)} | task=${r.avgTaskSec}s (${r.timeDeltaPct >= 0 ? '+' : ''}${r.timeDeltaPct}%) | omit=${r.summaryOmissionRatePct}% | uncached=${r.uncachedMTokPerReplay}M (${r.uncachedDeltaPct >= 0 ? '+' : ''}${r.uncachedDeltaPct}%) | usd=$${r.usdPerReplay} (${r.usdDeltaPct >= 0 ? '+' : ''}${r.usdDeltaPct}%)`

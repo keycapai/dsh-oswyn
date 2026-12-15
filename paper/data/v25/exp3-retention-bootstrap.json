@@ -1,0 +1,34 @@
+{
+  "schema": "oswyn-v25-retention-bootstrap/1",
+  "bootstraps": 4000,
+  "at": "2026-12-08T01:41:34.617Z",
+  "runs": [
+    {
+      "file": "exp3-live-primary.json",
+      "tag": "primary",
+      "n": 21,
+      "medianStandard": 0.271,
+      "medianTurbo": 0.291,
+      "ratio": 1.074,
+      "ci95": [
+        0.765,
+        1.366
+      ],
+      "includesUnity": true
+    },
+    {
+      "file": "exp3-live-primary-il.json",
+      "tag": "primary-il",
+      "n": 21,
+      "medianStandard": 0.264,
+      "medianTurbo": 0.227,
+      "ratio": 0.858,
+      "ci95": [
+        0.712,
+        1.256
+      ],
+      "includesUnity": true
+    }
+  ],
+  "verdict": "no-run-distinguishable-from-unity"
+}
