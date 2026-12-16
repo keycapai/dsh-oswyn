@@ -920,9 +920,13 @@ test('agent/pre-step and executeTurnDistillNow consolidate stacked system/messag
   applyOswyn(ctx, { enabled: true, postCacheDistillEnabled: true, adaptiveNudgeEnabled: false, nudgeEnabled: false });
 
   const makeSession = (id) => {
+    // Realistic DSH v4 log: system/message is only legal inside an open
+    // step/start ... step/end span, so the fixture opens turn 2 / step 1 first.
     const events = [
+      { seq: 0, type: 'turn/start', data: { turn: 2 } },
+      { seq: 1, type: 'step/start', data: { turn: 2, step: 1 } },
       {
-        seq: 0,
+        seq: 2,
         type: 'system/message',
         data: {
           message: {
@@ -933,12 +937,12 @@ test('agent/pre-step and executeTurnDistillNow consolidate stacked system/messag
         }
       },
       {
-        seq: 1,
+        seq: 3,
         type: 'user/message',
         data: { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } }
       },
       {
-        seq: 2,
+        seq: 4,
         type: 'system/message',
         data: {
           message: {
@@ -949,11 +953,12 @@ test('agent/pre-step and executeTurnDistillNow consolidate stacked system/messag
         }
       }
     ];
-    const nodes = [0, 1, 2];
+    const nodes = [2, 3, 4];
     return {
       id,
       turn: 2,
       step: 1,
+      get seq() { return events.length; },
       surface: { nodes },
       eventAt(seq) { return events.find((e) => e.seq === seq); },
       snapshotEvents() { return events; },
