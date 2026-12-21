@@ -15,7 +15,8 @@ import {
   distillAssistantMessage,
   distillToolMessage,
   measureRedundantSystemPrompt,
-  buildSystemConsolidationPlan
+  buildSystemConsolidationPlan,
+  buildSystemMessageFromAssembly
 } from '../lib/core/distill-projection.js';
 import { apply as applyOswyn, executeTurnDistillNow } from '../lib/index.js';
 
@@ -551,45 +552,47 @@ test('distill [17]: turn distillation NEVER replaces preamble or mid-turn system
   }
 });
 
-test('distill [18]: ANY turn without a final assistant answer (earlier, interrupted, or mid-turn interjection) is NEVER compressed', async () => {
+test('distill [18]: interrupted turn without a subsequent completed turn is protected, while older interrupted turns fold once a later turn completes', async () => {
   const { buildTurnDistillCheckpoints } = await import('../lib/core/distill-projection.js');
-  const { projectDistilledHistory } = await import('../lib/core/projection.js');
 
-  // Turn 1: user asked, agent ran tool calls, user interjected before any final answer
-  // Turn 2: interjection + completed final answer
-  // Turn 3: user follow-up
-  const pairsWithEarlierNoFinal = [
+  // Case 1: Turn 1 interrupted mid-tool, Turn 2 is the live "continue" turn (not completed yet)
+  // -> Turn 1 MUST stay intact so the continuation has full tool context.
+  const liveContinuePairs = [
     { seq: 0, type: 'system/message', message: { role: 'system', content: 'sys' } },
     { seq: 1, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'do task A' }] } },
     { seq: 2, type: 'assistant/message', message: { role: 'assistant', content: [{ type: 'reasoning', text: 'R'.repeat(3000) }, { type: 'tool-call', callId: 'c1', name: 'bash', arguments: '{"cmd":"ls"}' }] } },
     { seq: 3, type: 'tool/result', message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'important intermediate output '.repeat(100) }] } },
-    // Mid-turn interjection (Turn 2 in organic partition) that DOES finish cleanly
-    { seq: 4, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'also check B' }] } },
+    { seq: 4, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] } }
+  ];
+  assert.deepEqual(
+    buildTurnDistillCheckpoints(liveContinuePairs),
+    [],
+    'immediately preceding interrupted turn must remain intact while continuation has not completed'
+  );
+
+  // Case 2: Turn 2 ("继续") has now completed cleanly with a final answer, and Turn 3 started
+  // -> BOTH Turn 1 (folded to 1-line interrupted note, keeping user prompt) AND Turn 2 are distilled!
+  const afterContinuationFinished = [
+    ...liveContinuePairs,
     { seq: 5, type: 'assistant/message', message: { role: 'assistant', content: [{ type: 'reasoning', text: 'R'.repeat(3000) }, { type: 'text', text: 'Finished both A and B.' }] } },
-    // Turn 3
     { seq: 6, type: 'user/message', message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'next question' }] } }
   ];
+  const cps = buildTurnDistillCheckpoints(afterContinuationFinished);
+  assert.equal(cps.length, 2, 'both older interrupted Turn 1 and completed Turn 2 should be compressed');
+  assert.equal(cps[0].round, 1);
+  assert.match(cps[0].text, /本轮未完成即中断，后续轮次已继续/);
+  assert.deepEqual(cps[0].shadowedSeqs, [2, 3], 'user prompt seq 1 stays untouched while tool/thinking seqs 2..3 fold');
+  assert.equal(cps[1].round, 2);
+  assert.match(cps[1].text, /Finished both A and B\./);
 
-  // Even without excludeIncompletePreviousTurn (e.g. manual distill or later turn), Turn 1 MUST NOT be compressed!
-  const cps = buildTurnDistillCheckpoints(pairsWithEarlierNoFinal);
-  assert.equal(cps.length, 1, 'only Turn 2 (with final answer) should be compressed');
-  assert.equal(cps[0].round, 2);
-  assert.equal(cps.some((cp) => cp.round === 1), false, 'Turn 1 without final answer must never be compressed');
-
-  // Turn-close with includeLastTurn=true must also preserve Turn 1 untouched
-  const turnCloseCps = buildTurnDistillCheckpoints(pairsWithEarlierNoFinal.slice(0, 6), {
+  // Case 3: Turn-close with includeLastTurn=true when Turn 2 just finished cleanly -> also folds Turn 1 + Turn 2
+  const turnCloseCps = buildTurnDistillCheckpoints(afterContinuationFinished.slice(0, 6), {
     includeLastTurn: true,
     excludeIncompletePreviousTurn: true
   });
-  assert.equal(turnCloseCps.length, 1);
-  assert.equal(turnCloseCps[0].round, 2);
-
-  // Fallback projectDistilledHistory must also preserve Turn 1's tool work untouched
-  const projected = projectDistilledHistory(
-    pairsWithEarlierNoFinal.map((p) => p.message),
-    { forceCacheExpired: true }
-  );
-  assert.ok(projected.some((m) => m.role === 'tool' && m.toolCallId === 'c1'), 'projectDistilledHistory must preserve tool work of turns without a final answer');
+  assert.equal(turnCloseCps.length, 2);
+  assert.equal(turnCloseCps[0].round, 1);
+  assert.equal(turnCloseCps[1].round, 2);
 });
 
 test('distill [19]: fully superseded or empty mid-turn system/message nodes are folded into the turn checkpoint without fragmenting the turn', async () => {
@@ -1090,4 +1093,320 @@ test('organic user turn with a mid-turn tool-jobs notice is NOT skipped as backg
   await turnStoppingHandler.call({ session }, { turn: 1 });
   const compactions = events.filter((e) => e.type === 'user/message' && (e.data?.source?.kind === 'oswyn-compaction' || e.data?.message?.source?.kind === 'oswyn-compaction'));
   assert.equal(compactions.length, 1, 'organic turn with mid-turn tool-jobs notice must still distill on turn close');
+});
+
+test('buildSystemConsolidationPlan with latestSystemMessage abandons stale/removed sections completely', () => {
+  const latestSystemMessage = buildSystemMessageFromAssembly({
+    sections: [
+      { name: 'tools:sdk', order: 5000, text: 'NEW_SDK_22K' },
+      { name: 'core:base', order: 100, text: 'CORE_BASE' },
+      { name: 'computer-use:dsh-cua', order: 3000, text: 'DISABLED_CUA', enabled: false },
+      { name: 'empty:sec', order: 4000, text: '   ' }
+    ]
+  });
+  assert.ok(latestSystemMessage);
+  assert.deepEqual(latestSystemMessage.source.sections.map((s) => s.name), ['core:base', 'tools:sdk']);
+  assert.equal(latestSystemMessage.source.reset, true);
+
+  // Single outdated Node 0 carrying old 17K CUA + 99K SDK
+  const singleOldPairs = [
+    {
+      seq: 10,
+      type: 'system/message',
+      message: {
+        role: 'system',
+        content: [
+          { type: 'text', text: 'CORE_BASE' },
+          { type: 'text', text: 'C'.repeat(17000) },
+          { type: 'text', text: 'S'.repeat(99000) }
+        ],
+        source: {
+          kind: 'system-prompt',
+          reset: true,
+          sections: [
+            { name: 'core:base', order: 100, state: 'active', contentIndex: 0 },
+            { name: 'computer-use:dsh-cua', order: 3000, state: 'active', contentIndex: 1 },
+            { name: 'tools:sdk', order: 5000, state: 'active', contentIndex: 2 }
+          ]
+        }
+      }
+    }
+  ];
+
+  // On turn distill (forceLatest: true), replaces Node 0 with latestSystemMessage and drops CUA
+  const plan = buildSystemConsolidationPlan(singleOldPairs, { latestSystemMessage, forceLatest: true });
+  assert.ok(plan);
+  assert.equal(plan.headSeq, 10);
+  assert.deepEqual(plan.emptySeqs, []);
+  assert.deepEqual(plan.mergedMessage.source.sections.map((s) => s.name), ['core:base', 'tools:sdk']);
+  assert.ok(plan.afterChars < 100);
+  assert.ok(plan.savedTokens > 30000);
+
+  // Already on latestSystemMessage -> no-op (preserves KV cache)
+  const alreadyLatest = [{ seq: 10, type: 'system/message', message: latestSystemMessage }];
+  assert.equal(buildSystemConsolidationPlan(alreadyLatest, { latestSystemMessage, forceLatest: true }), null);
+});
+
+test('system-prompt/assemble observer feeds latest system prompt into turn distillation', async () => {
+  const { apply, executeTurnDistillNow } = await import('../lib/index.js');
+  let assembleHandler = null;
+  const ctx = {
+    logger: { info() {}, warn() {}, debug() {} },
+    effect(fn) { return fn(); },
+    systemPrompt: { section() { return () => {}; } },
+    on(event, fn) {
+      if (event === 'system-prompt/assemble') assembleHandler = fn;
+      return () => {};
+    }
+  };
+  apply(ctx, { enabled: true });
+  assert.ok(assembleHandler, 'system-prompt/assemble observer must be registered');
+
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'step/start', data: { turn: 1, step: 1 } },
+    {
+      seq: 2,
+      type: 'system/message',
+      data: {
+        message: {
+          role: 'system',
+          content: [
+            { type: 'text', text: 'BASE' },
+            { type: 'text', text: 'OLD_CUA_' + 'X'.repeat(17000) },
+            { type: 'text', text: 'OLD_SDK_' + 'Y'.repeat(80000) }
+          ],
+          source: {
+            kind: 'system-prompt',
+            reset: true,
+            sections: [
+              { name: 'base', order: 100, state: 'active', contentIndex: 0 },
+              { name: 'computer-use:dsh-cua', order: 3000, state: 'active', contentIndex: 1 },
+              { name: 'tools:sdk', order: 5000, state: 'active', contentIndex: 2 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      seq: 3,
+      type: 'user/message',
+      data: { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } }
+    },
+    {
+      seq: 4,
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] } }
+    }
+  ];
+  const nodes = [2, 3, 4];
+  const session = {
+    id: 'test-latest-sys-session',
+    turn: 1,
+    step: 1,
+    get seq() { return events.length; },
+    surface: { nodes },
+    eventAt(seq) { return events.find((e) => e.seq === seq); },
+    snapshotEvents() { return events; },
+    deriveMessages() { return nodes.map((s) => events.find((e) => e.seq === s)?.data?.message).filter(Boolean); },
+    append(type, data, opts = {}) {
+      const seq = events.length;
+      const ev = { seq, type, data, ...opts };
+      events.push(ev);
+      if (opts.surfaceOp?.op === 'replace') {
+        const sIdx = nodes.indexOf(opts.surfaceOp.startSeq);
+        const eIdx = nodes.indexOf(opts.surfaceOp.endSeq);
+        if (sIdx >= 0 && eIdx >= sIdx) nodes.splice(sIdx, eIdx - sIdx + 1, seq);
+      } else {
+        nodes.push(seq);
+      }
+      return ev;
+    }
+  };
+
+  // Simulate live DSH system-prompt/assemble where CUA is disabled and SDK is compact
+  await assembleHandler(null, { session }, async () => ({
+    sections: [
+      { name: 'base', order: 100, text: 'BASE' },
+      { name: 'tools:sdk', order: 5000, text: 'NEW_COMPACT_SDK' }
+    ]
+  }));
+
+  const res = executeTurnDistillNow(session, {}, { manual: true, includeLastTurn: true });
+  assert.equal(res.systemConsolidated, true);
+  const sysNodes = session.deriveMessages().filter((m) => m.role === 'system' && m.content.length > 0);
+  assert.equal(sysNodes.length, 1);
+  assert.deepEqual(
+    sysNodes[0].source.sections.map((s) => s.name),
+    ['base', 'tools:sdk']
+  );
+  assert.equal(sysNodes[0].source.reset, true);
+  assert.ok(typeof sysNodes[0].id === 'string' && sysNodes[0].id.length > 0);
+});
+
+test('agent/request completes system prompt consolidation inside open step/start when agent/pre-step ran before step/start', async () => {
+  let assembleHandler = null;
+  let preStepHandler = null;
+  let requestHandler = null;
+  const ctx = {
+    logger: { info() {}, warn() {}, debug() {} },
+    effect(fn) { return fn(); },
+    systemPrompt: { section() { return () => {}; } },
+    on(event, fn) {
+      if (event === 'system-prompt/assemble') assembleHandler = fn;
+      if (event === 'agent/pre-step') preStepHandler = fn;
+      if (event === 'agent/request') requestHandler = fn;
+      return () => {};
+    }
+  };
+  applyOswyn(ctx, { enabled: true, postCacheDistillEnabled: true, adaptiveNudgeEnabled: false, nudgeEnabled: false });
+  assert.ok(assembleHandler && preStepHandler && requestHandler, 'must register assemble, pre-step, and request hooks');
+
+  // Realistic DSH v4 log: prior step 1 already ended with step/end, so NO step is open during agent/pre-step!
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 2 } },
+    { seq: 1, type: 'step/start', data: { turn: 2, step: 1 } },
+    {
+      seq: 2,
+      type: 'system/message',
+      data: {
+        message: {
+          role: 'system',
+          content: [
+            { type: 'text', text: 'BASE' },
+            { type: 'text', text: 'OLD_CUA_' + 'X'.repeat(17000) },
+            { type: 'text', text: 'OLD_SDK_' + 'Y'.repeat(30000) }
+          ],
+          source: {
+            kind: 'system-prompt',
+            reset: true,
+            sections: [
+              { name: 'base', order: 100, state: 'active', contentIndex: 0 },
+              { name: 'computer-use:dsh-cua', order: 3000, state: 'active', contentIndex: 1 },
+              { name: 'tools:sdk', order: 5000, state: 'active', contentIndex: 2 }
+            ]
+          }
+        }
+      }
+    },
+    { seq: 3, type: 'user/message', data: { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } } },
+    {
+      seq: 4,
+      type: 'system/message',
+      data: {
+        message: {
+          role: 'system',
+          content: [{ type: 'text', text: 'STACKED_SDK_' + 'Z'.repeat(30000) }],
+          source: { kind: 'system-prompt', sections: [{ name: 'tools:sdk', order: 5000, state: 'active', contentIndex: 0 }] }
+        }
+      }
+    },
+    { seq: 5, type: 'step/end', data: { turn: 2, step: 1 } }
+  ];
+  const nodes = [2, 3, 4];
+  const session = {
+    id: 'test-v4-in-step-request-consolidate',
+    turn: 2,
+    step: 1,
+    get seq() { return events.length; },
+    surface: { nodes },
+    eventAt(seq) { return events.find((e) => e.seq === seq); },
+    snapshotEvents() { return events; },
+    deriveMessages() { return nodes.map((s) => events.find((e) => e.seq === s)?.data?.message).filter(Boolean); },
+    append(type, data, opts = {}) {
+      const seq = events.length;
+      const ev = { seq, type, data, ...opts };
+      events.push(ev);
+      if (opts.surfaceOp?.op === 'replace') {
+        const sIdx = nodes.indexOf(opts.surfaceOp.startSeq);
+        const eIdx = nodes.indexOf(opts.surfaceOp.endSeq);
+        if (sIdx >= 0 && eIdx >= sIdx) nodes.splice(sIdx, eIdx - sIdx + 1, seq);
+      } else if (opts.surfaceOp === 'append') {
+        nodes.push(seq);
+      }
+      return ev;
+    }
+  };
+
+  // 1) system-prompt/assemble captures latest compact prompt (CUA removed)
+  await assembleHandler(null, { session }, async () => ({
+    sections: [
+      { name: 'base', order: 100, text: 'BASE' },
+      { name: 'tools:sdk', order: 5000, text: 'COMPACT_SDK_22K' }
+    ]
+  }));
+
+  // 2) agent/pre-step runs BEFORE step/start -> defers system/message replace cleanly without corrupting log
+  const preRes = await preStepHandler(
+    { agent: { session }, turn: 2, step: 2 },
+    async () => ({ kind: 'enter', messages: [] })
+  );
+  assert.equal(preRes.startsRequestSeries, true);
+  assert.equal(session.deriveMessages().filter((m) => m.role === 'system' && m.content.length > 0).length, 2, 'deferred while step is closed');
+
+  // 3) Kernel appends step/start, then dispatches agent/request with `this = agent`
+  session.append('step/start', { turn: 2, step: 2 });
+  session.step = 2;
+  const reqCfg = await requestHandler.call({ session }, { turn: 2, step: 2 }, async () => ({ provider: 'p', model: 'm' }));
+  assert.deepEqual(reqCfg, { provider: 'p', model: 'm' });
+
+  // 4) Stacked system prompts are now consolidated in-place inside step 2!
+  const sysAfter = session.deriveMessages().filter((m) => m.role === 'system' && m.content.length > 0);
+  assert.equal(sysAfter.length, 1, 'only 1 non-empty system/message remains after agent/request');
+  assert.deepEqual(sysAfter[0].source.sections.map((s) => s.name), ['base', 'tools:sdk']);
+  assert.equal(sysAfter[0].source.reset, true);
+  assert.equal(sysAfter[0].content[1].text, 'COMPACT_SDK_22K');
+});
+
+test('appendCheckpointReplace includes emptied mid-turn system/message nodes from session.surface.nodes in sourceEventSeqs', async () => {
+  const { appendCheckpointReplace, collectSurfaceMessages } = await import('../lib/session/surface.js');
+  const { buildTurnDistillCheckpoints } = await import('../lib/core/distill-projection.js');
+
+  const events = [
+    { seq: 0, type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } } },
+    { seq: 1, type: 'user/message', data: { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'do work' }] } },
+    { seq: 2, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'reasoning', text: 'R'.repeat(3000) }, { type: 'tool-call', callId: 'c1', name: 'bash', arguments: '{}' }] } } },
+    { seq: 3, type: 'tool/result', data: { message: { role: 'tool', source: { toolName: 'bash', callId: 'c1' }, content: [{ type: 'text', text: 'T'.repeat(3000) }] } } },
+    // Emptied mid-turn system/message node: deriveEventMessage returns undefined for it,
+    // so collectSurfaceMessages omits seq 4, yet seq 4 still sits on session.surface.nodes!
+    { seq: 4, type: 'system/message', data: { message: { role: 'system', content: [] } } },
+    { seq: 5, type: 'user/message', data: { id: 'm1', role: 'user', source: { kind: 'oswyn-compaction' }, content: [{ type: 'text', text: '[oswyn 双轨备忘] 已完成' }] } },
+    { seq: 6, type: 'user/message', data: { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'next' }] } }
+  ];
+  const nodes = [0, 1, 2, 3, 4, 5, 6];
+  const session = {
+    get seq() { return events.length; },
+    surface: { nodes },
+    eventAt(seq) { return events.find((e) => e.seq === seq); },
+    deriveEventMessage(ev) {
+      if (ev.type === 'system/message' && Array.isArray(ev.data?.message?.content) && ev.data.message.content.length === 0) {
+        return undefined;
+      }
+      return ev.type === 'user/message' ? ev.data : ev.data?.message;
+    },
+    append(type, data, opts = {}) {
+      const sIdx = nodes.indexOf(opts.surfaceOp.startSeq);
+      const eIdx = nodes.indexOf(opts.surfaceOp.endSeq);
+      const shadowed = nodes.slice(sIdx, eIdx + 1);
+      const src = new Set(opts.sourceEventSeqs || []);
+      const missing = shadowed.filter((s) => !src.has(s));
+      if (missing.length > 0) {
+        throw new Error('surface replace: sourceEventSeqs must include every shadowed surface node; missing ' + missing.join(', '));
+      }
+      const seq = events.length;
+      const ev = { seq, type, data, ...opts };
+      events.push(ev);
+      nodes.splice(sIdx, eIdx - sIdx + 1, seq);
+      return ev;
+    }
+  };
+
+  const cps = buildTurnDistillCheckpoints(collectSurfaceMessages(session));
+  assert.equal(cps.length, 1);
+  assert.equal(cps[0].shadowedSeqs.includes(4), false, 'collectSurfaceMessages omitted emptied system node 4');
+  const res = appendCheckpointReplace(session, cps[0].startSeq, cps[0].endSeq, cps[0].text, {
+    shadowedSeqs: cps[0].shadowedSeqs
+  });
+  assert.equal(res.ok, true, 'appendCheckpointReplace must auto-include live surface node 4 so kernel accepts replace');
+  assert.deepEqual(nodes, [0, 1, 7, 6], 'entire Turn 1 work range (including emptied system node 4) collapsed to 1 checkpoint');
 });

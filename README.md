@@ -6,9 +6,9 @@
 
 ### **Scaling in for better scaling out** — DeepSeek Harness 原生上下文精炼与多信号轮次蒸馏引擎 (v2.5)
 
-[![Version](https://img.shields.io/badge/version-2.5.1-blue.svg)](https://www.npmjs.com/package/dsh-oswyn)
+[![Version](https://img.shields.io/badge/version-2.5.2-blue.svg)](https://www.npmjs.com/package/dsh-oswyn)
 [![npm](https://img.shields.io/npm/v/dsh-oswyn.svg)](https://www.npmjs.com/package/dsh-oswyn)
-[![Tests](https://img.shields.io/badge/unit_tests-349_passed_%28100%25%29-brightgreen.svg)](test)
+[![Tests](https://img.shields.io/badge/unit_tests-356_passed_%28100%25%29-brightgreen.svg)](test)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-DeepSeek_Harness_Native-orange.svg)](https://github.com/deepseek-ai)
 [![Paper (ZH)](https://img.shields.io/badge/paper_(zh)-oswyn--paper.md-purple.svg)](paper/oswyn-paper.md)

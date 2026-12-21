@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MockSession } from './fixtures/mock-session.js';
 import { autoCompressPtcSubcalls, collectPtcSubcalls } from '../lib/session/ptc.js';
+import { runAllAutoPolicies } from '../lib/presets/index.js';
+import { isCallArgDiscarded } from '../lib/core/primitives.js';
 
 function textOf(message) {
   const c = message?.content;
@@ -201,4 +203,122 @@ test('autoCompressPtcSubcalls STILL skips oversized pure-protected PTC (read-onl
 
   const applied = autoCompressPtcSubcalls(session, session.eventAt(3), { minChars: 1000, keepLines: 12, protectedOverflowChars: 16000 });
   assert.equal(applied, null, 'pure protected-tool PTC must never be auto-compressed');
+});
+
+test('runAllAutoPolicies selectively discards ONLY failed subcall when outer run_code succeeds (mixed write OK + bash Traceback)', () => {
+  const session = new MockSession();
+  session.id = 'test_ptc_mixed_ok_' + Date.now();
+  session.seed('system/message', { message: { role: 'system', content: [] } }, { surfaceOp: 'append' });
+  session.seed('user/message', { role: 'user', content: [{ type: 'text', text: 'write and run' }] }, { surfaceOp: 'append' });
+  session.seed('assistant/message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool-call', id: 'rc_mix_ok', name: 'run_code', arguments: { code: 'const w = await write(...); const b = await bash(...); return w + "\n" + b;' } }]
+    }
+  }, { surfaceOp: 'append' });
+  const okText = 'Wrote /tmp/app.py (142 bytes) successfully';
+  const failText = 'Traceback (most recent call last):\n  File "/tmp/app.py", line 12, in <module>\n    raise RuntimeError("boom")\nRuntimeError: boom\n' + 'stack frame\n'.repeat(40);
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_mix_ok', subCallId: 'rc_mix_ok:1', name: 'write', isError: false, content: [{ type: 'text', text: okText }] }, {});
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_mix_ok', subCallId: 'rc_mix_ok:2', name: 'bash', isError: false, content: [{ type: 'text', text: failText }] }, {});
+  session.seed('tool/result', {
+    message: {
+      role: 'tool',
+      source: { toolName: 'run_code', callId: 'rc_mix_ok' },
+      isError: false,
+      content: [{ type: 'text', text: okText + '\n---\n' + failText }]
+    }
+  }, { surfaceOp: 'append' });
+
+  const resultEvent = session.eventAt(5);
+  const applied = runAllAutoPolicies(session, [resultEvent], {
+    autoDiscardFailed: true,
+    autoCompress: true,
+    autoCompressMinChars: 4000,
+    autoCompressKeepLines: 20,
+    autoCompressPtcSubcalls: true
+  }, { hasFence: false });
+
+  assert.equal(applied.length, 1, 'should apply selective PTC failure discard once');
+  assert.equal(applied[0].mode, 'replace', 'must not whole-discard the run_code call');
+  assert.equal(applied[0].inputChars, 0, 'must not discard run_code input code');
+  assert.equal(isCallArgDiscarded(session, 'rc_mix_ok'), false, 'run_code arguments must remain intact');
+  const newText = textOf(session.log[session.log.length - 1].data.message);
+  assert.ok(newText.includes(okText), 'normal write subcall output must be preserved verbatim');
+  assert.match(newText, /\[oswyn PTC 失败子调用已丢弃: bash/, 'failed bash subcall must be replaced with discard note');
+  assert.ok(!newText.includes('stack frame'), 'failed bash traceback noise must be stripped');
+});
+
+test('runAllAutoPolicies selectively preserves normal subcalls when outer run_code throws ToolCallError on a later subcall', () => {
+  const session = new MockSession();
+  session.id = 'test_ptc_mixed_throw_' + Date.now();
+  session.seed('system/message', { message: { role: 'system', content: [] } }, { surfaceOp: 'append' });
+  session.seed('user/message', { role: 'user', content: [{ type: 'text', text: 'read and grep' }] }, { surfaceOp: 'append' });
+  session.seed('assistant/message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool-call', id: 'rc_mix_err', name: 'run_code', arguments: { code: 'const a = await read("a.js"); const g = await grep("foo");' } }]
+    }
+  }, { surfaceOp: 'append' });
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_mix_err', subCallId: 'rc_mix_err:1', name: 'read', isError: false, content: [{ type: 'text', text: 'export function compute() { return 42; }' }] }, {});
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_mix_err', subCallId: 'rc_mix_err:2', name: 'grep', isError: true, content: [{ type: 'text', text: 'ToolCallError: invalid regex pattern' }] }, {});
+  session.seed('tool/result', {
+    message: {
+      role: 'tool',
+      source: { toolName: 'run_code', callId: 'rc_mix_err' },
+      isError: true,
+      content: [{ type: 'text', text: 'Error: code run failed (exception): ToolCallError: invalid regex pattern' }]
+    }
+  }, { surfaceOp: 'append' });
+
+  const resultEvent = session.eventAt(5);
+  const applied = runAllAutoPolicies(session, [resultEvent], {
+    autoDiscardFailed: true,
+    autoCompress: true,
+    autoCompressMinChars: 4000,
+    autoCompressKeepLines: 20,
+    autoCompressPtcSubcalls: true
+  }, { hasFence: false });
+
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].mode, 'replace');
+  assert.equal(isCallArgDiscarded(session, 'rc_mix_err'), false, 'outer run_code args must not be discarded');
+  const newText = textOf(session.log[session.log.length - 1].data.message);
+  assert.match(newText, /PTC 部分子调用失败：已仅丢弃失败子调用，保留正常子调用输出/);
+  assert.match(newText, /- grep \[failed -> discarded\]: ToolCallError: invalid regex pattern/);
+  assert.ok(newText.includes('export function compute() { return 42; }'), 'succeeded read subcall output must be preserved');
+});
+
+test('runAllAutoPolicies STILL whole-discards run_code when ALL PTC subcalls fail', () => {
+  const session = new MockSession();
+  session.id = 'test_ptc_all_fail_' + Date.now();
+  session.seed('system/message', { message: { role: 'system', content: [] } }, { surfaceOp: 'append' });
+  session.seed('user/message', { role: 'user', content: [{ type: 'text', text: 'all fail' }] }, { surfaceOp: 'append' });
+  session.seed('assistant/message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool-call', id: 'rc_all_fail', name: 'run_code', arguments: { code: 'await grep("[");' } }]
+    }
+  }, { surfaceOp: 'append' });
+  session.seed('tool/ptc-dispatch', { rootCallId: 'rc_all_fail', subCallId: 'rc_all_fail:1', name: 'grep', isError: true, content: [{ type: 'text', text: 'ToolCallError: bad regex' }] }, {});
+  session.seed('tool/result', {
+    message: {
+      role: 'tool',
+      source: { toolName: 'run_code', callId: 'rc_all_fail' },
+      isError: true,
+      content: [{ type: 'text', text: 'Error: code run failed (exception): ToolCallError: bad regex' }]
+    }
+  }, { surfaceOp: 'append' });
+
+  const resultEvent = session.eventAt(4);
+  const applied = runAllAutoPolicies(session, [resultEvent], {
+    autoDiscardFailed: true,
+    autoCompress: true,
+    autoCompressMinChars: 4000,
+    autoCompressKeepLines: 20,
+    autoCompressPtcSubcalls: true
+  }, { hasFence: false });
+
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].mode, 'discard');
+  assert.equal(isCallArgDiscarded(session, 'rc_all_fail'), true, 'all-failed run_code should still discard input + output');
 });
